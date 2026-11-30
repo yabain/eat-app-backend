@@ -92,6 +92,18 @@ export class ChatRealtimeService {
   }
 
   /**
+   * Mise à jour du statut d'un message PRIVÉ : notifie l'expéditeur via sa
+   * room d'avatar. Payload minimal { messageId, status, deliveredAt, readAt }.
+   */
+  emitMessageStatus(
+    fromTableId: string,
+    fromAvatarId: string,
+    payload: { messageId: any; status: string; deliveredAt?: Date | null; readAt?: Date | null },
+  ): void {
+    this.server?.to(this.avatarRoom(fromTableId, fromAvatarId)).emit('message:status', { status: payload });
+  }
+
+  /**
    * Conversation privée supprimée : on prévient les DEUX participants via
    * leur room d'avatar (chacun peut être à une table différente).
    * Payload minimal : les ids des deux avatars concernés.

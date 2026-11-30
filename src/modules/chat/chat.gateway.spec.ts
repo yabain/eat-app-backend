@@ -59,6 +59,7 @@ describe('ChatGateway — rooms par table + events', () => {
   let app: INestApplication;
   let realtime: ChatRealtimeService;
   let port: number;
+  let chatServiceMock: { acknowledgeMessage: jest.Mock };
 
   beforeAll(async () => {
     const table = { _id: TABLE_ID, restaurantId: new Types.ObjectId(), label: 'Table 3', isActive: true };
@@ -82,7 +83,14 @@ describe('ChatGateway — rooms par table + events', () => {
       }),
       findPositionById: jest.fn().mockImplementation(async (id: string) => positions[id] || null),
       findAvatarById: jest.fn().mockImplementation(async (id: string) => avatars[id] || null),
+      acknowledgeMessage: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        status: 'read',
+        deliveredAt: new Date(),
+        readAt: new Date(),
+      }),
     };
+    chatServiceMock = chatService;
 
     const moduleRef = await Test.createTestingModule({
       imports: [JwtModule.register({ secret: 'chat-test-secret' })],
@@ -242,6 +250,34 @@ describe('ChatGateway — rooms par table + events', () => {
     clientA.disconnect();
     clientB.disconnect();
     clientC.disconnect();
+  });
+
+  it('message:read — destinataire joint → ack, chatService.acknowledgeMessage appelé', async () => {
+    const clientA = await connectClientWithToken(tokenFor(OWNER_USER_ID));
+    await join(clientA, { tableId: TABLE_ID, avatarId: AVATAR_A_ID });
+
+    const ack: any = await new Promise((resolve) => {
+      clientA.emit('message:read', { messageId: new Types.ObjectId().toString() }, resolve);
+    });
+    expect(ack.ok).toBe(true);
+    await waitFor(() => chatServiceMock.acknowledgeMessage.mock.calls.length > 0);
+    expect(chatServiceMock.acknowledgeMessage).toHaveBeenCalledWith(
+      AVATAR_A_ID,
+      expect.any(String),
+      'read',
+    );
+    clientA.disconnect();
+  });
+
+  it('message:read sans avatar joint → ack erreur (anti-spoof)', async () => {
+    chatServiceMock.acknowledgeMessage.mockClear();
+    const clientA = await connectClient();
+    const ack: any = await new Promise((resolve) => {
+      clientA.emit('message:read', { messageId: new Types.ObjectId().toString() }, resolve);
+    });
+    expect(ack.ok).toBe(false);
+    expect(chatServiceMock.acknowledgeMessage).not.toHaveBeenCalled();
+    clientA.disconnect();
   });
 
   it('avatar:joined / avatar:left émis dans la room table', async () => {

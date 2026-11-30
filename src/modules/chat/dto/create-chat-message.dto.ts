@@ -18,6 +18,12 @@ export class CreateChatMessageDto {
   @IsMongoId()
   toAvatarId?: string | null;
 
+  /** Message cité dans une réponse (reply type WhatsApp). Omis/null = aucune réponse. */
+  @ApiPropertyOptional({ example: '665d58e63d7bfeb8f7f6172e', nullable: true })
+  @IsOptional()
+  @IsMongoId()
+  replyToId?: string | null;
+
   @ApiProperty({ example: 'On commande quoi ?', maxLength: 1000 })
   @IsString()
   @MinLength(1)

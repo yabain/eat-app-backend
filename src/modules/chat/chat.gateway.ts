@@ -168,6 +168,53 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   }
 
   /**
+   * Client → 'message:delivered' { messageId } : le destinataire accuse
+   * réception d'un message PRIVÉ. Uniquement si le socket est associé à un
+   * avatar validé (join) qui EST le destinataire du message (validation
+   * anti-spoof côté service). L'expéditeur est notifié via sa room avatar.
+   */
+  @SubscribeMessage('message:delivered')
+  handleDelivered(client: Socket, payload: { messageId?: string }, acknowledge?: (res: unknown) => void) {
+    return this.handleStatusAck(client, payload?.messageId, 'delivered', acknowledge);
+  }
+
+  /**
+   * Client → 'message:read' { messageId } : le destinataire a ouvert le fil.
+   * Même validation d'association que message:delivered.
+   */
+  @SubscribeMessage('message:read')
+  handleRead(client: Socket, payload: { messageId?: string }, acknowledge?: (res: unknown) => void) {
+    return this.handleStatusAck(client, payload?.messageId, 'read', acknowledge);
+  }
+
+  private async handleStatusAck(
+    client: Socket,
+    messageId: string | undefined,
+    status: 'delivered' | 'read',
+    acknowledge?: (res: unknown) => void,
+  ) {
+    const avatarId = client.data.avatarId as string | undefined;
+    const finish = (result: unknown) => {
+      if (typeof acknowledge === 'function') acknowledge(result);
+    };
+    if (!avatarId || !messageId) {
+      const error = { ok: false, error: 'Identifiants invalides' };
+      finish(error);
+      return error;
+    }
+    try {
+      const updated = await this.chatService.acknowledgeMessage(avatarId, messageId, status);
+      finish({ ok: true, messageId, status, updated: !!updated });
+      return { ok: true };
+    } catch (err) {
+      this.logger.debug(`message:${status}(${messageId}) failed: ${(err as Error)?.message || err}`);
+      const error = { ok: false, error: 'Erreur interne' };
+      finish(error);
+      return error;
+    }
+  }
+
+  /**
    * m1 — anti-spoof : l'avatarId annoncé par le socket doit exister, appartenir
    * à la table, et (si le token a fourni un userId) appartenir à cet
    * utilisateur. Retourne l'erreur d'ack si refusé, null sinon.

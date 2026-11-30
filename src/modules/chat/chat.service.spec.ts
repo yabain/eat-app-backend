@@ -59,6 +59,8 @@ function makeService(overrides: Record<string, any> = {}) {
     countDocuments: jest.fn(),
     deleteMany: jest.fn().mockResolvedValue({ deletedCount: 5 }),
     distinct: jest.fn().mockResolvedValue([]),
+    findOne: jest.fn().mockResolvedValue(null),
+    findByIdAndUpdate: jest.fn().mockImplementation(async (_id: any, update: any) => ({ _id, ...update })),
   };
   const restaurantModel: any = {
     findOne: jest.fn().mockResolvedValue(null),
@@ -70,6 +72,7 @@ function makeService(overrides: Record<string, any> = {}) {
     avatarJoined: jest.spyOn(realtime, 'emitAvatarJoined'),
     avatarLeft: jest.spyOn(realtime, 'emitAvatarLeft'),
     tableRemoved: jest.spyOn(realtime, 'emitTableRemoved'),
+    messageStatus: jest.spyOn(realtime, 'emitMessageStatus'),
   };
 
   const service = new ChatService(
@@ -557,6 +560,127 @@ describe('ChatService — messages (par table)', () => {
     expect(payload.toAvatarId).toEqual(toAvatar._id);
   });
 
+  it('réponse avec message cité valide : replyToId stocké', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    const quoted = {
+      _id: new Types.ObjectId(),
+      restaurantId: RESTAURANT_ID,
+      tableId: TABLE_ID, // même table + groupe (toAvatarId null) → visible
+      toAvatarId: null,
+      fromAvatarId: new Types.ObjectId(),
+      expiresAt: new Date(Date.now() + 60000),
+    };
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest.fn().mockResolvedValue(quoted);
+    await service.createMessage(manager, {
+      tableId: String(TABLE_ID),
+      fromAvatarId: String(AVATAR_ID),
+      replyToId: String(quoted._id),
+      content: 'Bien vu !',
+    });
+    const payload = (messageModel as any).create.mock.calls[0][0];
+    expect(payload.replyToId).toEqual(quoted._id);
+  });
+
+  it('réponse vers un message privé dont l\'émetteur est destinataire → OK', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    const quotedId = new Types.ObjectId();
+    const quoted = {
+      _id: quotedId,
+      restaurantId: RESTAURANT_ID,
+      tableId: TABLE_ID,
+      toAvatarId: AVATAR_ID, // l'émetteur est une partie
+      fromAvatarId: new Types.ObjectId(),
+      expiresAt: new Date(Date.now() + 60000),
+    };
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest.fn().mockResolvedValue(quoted);
+    await service.createMessage(manager, {
+      tableId: String(TABLE_ID),
+      fromAvatarId: String(AVATAR_ID),
+      replyToId: String(quotedId),
+      content: 'Réponse privée',
+    });
+    const payload = (messageModel as any).create.mock.calls[0][0];
+    expect(payload.replyToId).toEqual(quotedId);
+  });
+
+  it('message cité d\'un autre restaurant → 400 (aucune création)', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest
+      .fn()
+      .mockResolvedValue({ _id: new Types.ObjectId(), restaurantId: new Types.ObjectId(), expiresAt: new Date(Date.now() + 60000) });
+    await expect(
+      service.createMessage(manager, {
+        tableId: String(TABLE_ID),
+        fromAvatarId: String(AVATAR_ID),
+        replyToId: String(new Types.ObjectId()),
+        content: 'Réponse',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(messageModel.create).not.toHaveBeenCalled();
+  });
+
+  it('message cité introuvable ou expiré → 404 (aucune création)', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest.fn().mockResolvedValue(null);
+    await expect(
+      service.createMessage(manager, {
+        tableId: String(TABLE_ID),
+        fromAvatarId: String(AVATAR_ID),
+        replyToId: String(new Types.ObjectId()),
+        content: 'Réponse',
+      }),
+    ).rejects.toThrow(NotFoundException);
+    expect(messageModel.create).not.toHaveBeenCalled();
+  });
+
+  it('message cité privé dont l\'émetteur n\'est pas partie → 400 (aucune création)', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest.fn().mockResolvedValue({
+      _id: new Types.ObjectId(),
+      restaurantId: RESTAURANT_ID,
+      tableId: TABLE_ID,
+      toAvatarId: new Types.ObjectId(), // privé
+      fromAvatarId: new Types.ObjectId(), // ni from ni to = émetteur
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    await expect(
+      service.createMessage(manager, {
+        tableId: String(TABLE_ID),
+        fromAvatarId: String(AVATAR_ID),
+        replyToId: String(new Types.ObjectId()),
+        content: 'Réponse',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(messageModel.create).not.toHaveBeenCalled();
+  });
+
+  it('message cité de groupe d\'une autre table → 400 (aucune création)', async () => {
+    const { service, avatarModel, messageModel } = makeService();
+    (avatarModel as any).findById = jest.fn().mockResolvedValue(fromAvatar);
+    (messageModel as any).findOne = jest.fn().mockResolvedValue({
+      _id: new Types.ObjectId(),
+      restaurantId: RESTAURANT_ID,
+      tableId: OTHER_TABLE_ID, // autre table
+      toAvatarId: null, // groupe
+      fromAvatarId: new Types.ObjectId(),
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    await expect(
+      service.createMessage(manager, {
+        tableId: String(TABLE_ID),
+        fromAvatarId: String(AVATAR_ID),
+        replyToId: String(new Types.ObjectId()),
+        content: 'Réponse',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(messageModel.create).not.toHaveBeenCalled();
+  });
+
   function stubMessageChain() {
     return {
       find: jest.fn().mockReturnValue({
@@ -681,6 +805,90 @@ describe('ChatService — messages (par table)', () => {
     expect(chain.limit).toHaveBeenCalledWith(10);
     expect(result.meta.page).toBe(2);
     expect(result.meta.total).toBe(1);
+  });
+
+  // ------------------------------------------------------------------
+  // acknowledgeMessage — statuts delivered/read (messages PRIVÉS)
+  // ------------------------------------------------------------------
+
+  it('acknowledgeMessage delivered : mise à jour + notification à l\u2019expéditeur', async () => {
+    const { service, messageModel, emitSpies } = makeService();
+    const msgId = new Types.ObjectId();
+    const fromId = new Types.ObjectId();
+    (messageModel as any).findOne = jest.fn().mockResolvedValue({
+      _id: msgId,
+      status: 'sent',
+      deliveredAt: null,
+      readAt: null,
+      fromAvatarId: fromId,
+      tableId: TABLE_ID,
+    });
+    (messageModel as any).findByIdAndUpdate = jest.fn().mockImplementation(async (_id: any, update: any) => ({
+      _id: msgId,
+      status: 'delivered',
+      deliveredAt: update.deliveredAt,
+      readAt: null,
+    }));
+    const res = await service.acknowledgeMessage(String(AVATAR_ID), String(msgId), 'delivered');
+    expect(res?.status).toBe('delivered');
+    expect(res?.deliveredAt).toBeInstanceOf(Date);
+    expect(emitSpies.messageStatus).toHaveBeenCalledWith(
+      String(TABLE_ID),
+      String(fromId),
+      expect.objectContaining({ messageId: msgId, status: 'delivered' }),
+    );
+  });
+
+  it('acknowledgeMessage read : passe de delivered à read + readAt; notifie', async () => {
+    const { service, messageModel, emitSpies } = makeService();
+    const msgId = new Types.ObjectId();
+    const fromId = new Types.ObjectId();
+    (messageModel as any).findOne = jest.fn().mockResolvedValue({
+      _id: msgId,
+      status: 'delivered',
+      deliveredAt: new Date(),
+      readAt: null,
+      fromAvatarId: fromId,
+      tableId: TABLE_ID,
+    });
+    (messageModel as any).findByIdAndUpdate = jest.fn().mockImplementation(async (_id: any, update: any) => ({
+      _id: msgId,
+      status: 'read',
+      deliveredAt: update.deliveredAt ?? new Date(),
+      readAt: update.readAt,
+    }));
+    const res = await service.acknowledgeMessage(String(AVATAR_ID), String(msgId), 'read');
+    expect(res?.status).toBe('read');
+    expect(res?.readAt).toBeInstanceOf(Date);
+    expect(emitSpies.messageStatus).toHaveBeenCalledWith(
+      String(TABLE_ID),
+      String(fromId),
+      expect.objectContaining({ messageId: msgId, status: 'read' }),
+    );
+  });
+
+  it('acknowledgeMessage : non destinataire ou message introuvable → null, pas de mise à jour', async () => {
+    const { service, messageModel, emitSpies } = makeService();
+    (messageModel as any).findOne = jest.fn().mockResolvedValue(null);
+    const res = await service.acknowledgeMessage(String(AVATAR_ID), String(new Types.ObjectId()), 'delivered');
+    expect(res).toBeNull();
+    expect(messageModel.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(emitSpies.messageStatus).not.toHaveBeenCalled();
+  });
+
+  it('acknowledgeMessage : statut déjà supérieur (read) → aucune régression', async () => {
+    const { service, messageModel } = makeService();
+    (messageModel as any).findOne = jest.fn().mockResolvedValue({
+      _id: new Types.ObjectId(),
+      status: 'read',
+      deliveredAt: new Date(),
+      readAt: new Date(),
+      fromAvatarId: new Types.ObjectId(),
+      tableId: TABLE_ID,
+    });
+    const res = await service.acknowledgeMessage(String(AVATAR_ID), String(new Types.ObjectId()), 'delivered');
+    expect(res).toBeNull();
+    expect(messageModel.findByIdAndUpdate).not.toHaveBeenCalled();
   });
 });
 

@@ -358,12 +358,38 @@ export class ChatService {
       toAvatarId = toAvatar._id;
     }
 
+    // Message cité (réponse type WhatsApp) : doit exister, non expiré, du même
+    // restaurant ET visible par l'émetteur. La visibilité suit la même règle
+    // que `listMessages` : un message de groupe est visible s'il est de la MÊME
+    // table ; un message privé n'est citable que par ses deux parties (from/to).
+    let replyToId: Types.ObjectId | null = null;
+    if (dto.replyToId) {
+      const quoted = await this.messageModel.findOne({
+        _id: dto.replyToId,
+        expiresAt: { $gt: new Date() },
+      });
+      if (!quoted) throw new NotFoundException('Message cité introuvable');
+      if (String(quoted.restaurantId) !== String(fromAvatar.restaurantId)) {
+        throw new BadRequestException('Le message cité n\'appartient pas au même restaurant');
+      }
+      const isGroup = !quoted.toAvatarId;
+      const sameTable = String(quoted.tableId) === String(fromAvatar.tableId);
+      const isParty =
+        String(quoted.fromAvatarId) === String(fromAvatar._id) ||
+        String(quoted.toAvatarId) === String(fromAvatar._id);
+      if (!(isGroup ? sameTable : isParty)) {
+        throw new BadRequestException('Le message cité n\'est pas visible par l\'émetteur');
+      }
+      replyToId = quoted._id;
+    }
+
     const tableId = String(fromAvatar.tableId);
     const message = await this.messageModel.create({
       restaurantId: fromAvatar.restaurantId,
       tableId: fromAvatar.tableId,
       fromAvatarId: fromAvatar._id,
       toAvatarId,
+      replyToId,
       content: dto.content,
       expiresAt: new Date(Date.now() + CHAT_MESSAGE_TTL_HOURS * 3600 * 1000),
     });
@@ -380,6 +406,53 @@ export class ChatService {
       this.realtime.emitMessageNew(tableId, message);
     }
     return message;
+  }
+
+  /**
+   * Accusé de réception/lecture (messages PRIVÉS uniquement) :
+   * - `delivered` : le destinataire a reçu le message ;
+   * - `read`      : le destinataire a ouvert le fil.
+   * L'expéditeur (avatar émetteur) est notifié via la room de son avatar.
+   * Retourne le message mis à jour (avec statut + timestamps) ou null s'il n'a
+   * pas besoin d'être mis à jour (statut déjà supérieur ou égal).
+   */
+  async acknowledgeMessage(avatarId: string, messageId: string, status: 'delivered' | 'read') {
+    if (!Types.ObjectId.isValid(avatarId) || !Types.ObjectId.isValid(messageId)) {
+      throw new BadRequestException('Identifiants invalides');
+    }
+    const message = await this.messageModel.findOne({
+      _id: messageId,
+      toAvatarId: avatarId, // SEUL le destinataire peut accuser réception.
+      expiresAt: { $gt: new Date() },
+    });
+    if (!message) return null;
+
+    const rank = { sent: 0, delivered: 1, read: 2 } as const;
+    if (rank[status] <= rank[message.status]) return null; // déjà à jour ou supérieur
+
+    const now = new Date();
+    const update: any = { status };
+    if (status === 'delivered') update.deliveredAt = now;
+    if (status === 'read') {
+      update.readAt = now;
+      // La livraison implique la lecture : si le destinataire lit sans avoir
+      // vérifié la livraison, on garantit quand même le champ.
+      if (!message.deliveredAt) update.deliveredAt = now;
+    }
+
+    const updated = await this.messageModel.findByIdAndUpdate(message._id, update, { new: true });
+    if (!updated) return null;
+
+    const fromAvatarId = String(message.fromAvatarId);
+    const fromTableId = String(message.tableId);
+    // Notifie l'expéditeur dans sa room avatar (le privé peut être cross-table).
+    this.realtime.emitMessageStatus(fromTableId, fromAvatarId, {
+      messageId: message._id,
+      status: updated.status,
+      deliveredAt: updated.deliveredAt ?? null,
+      readAt: updated.readAt ?? null,
+    });
+    return updated;
   }
 
   /**
