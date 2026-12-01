@@ -25,7 +25,9 @@ import { ChatRealtimeService } from './chat-realtime.service';
  *   ne la bloque pas ; le token sert uniquement à tracer `userId`.
  * - Client → serveur : 'join' { tableId, avatarId? }.
  * - Serveur → client : 'message:new' { message }, 'avatar:joined' { avatar },
- *   'avatar:left' { avatarId }, 'avatar:updated' { avatar },
+ *   'avatar:left' { avatarId } (PRÉSENCE uniquement : déconnexion du socket,
+ *   ne signifie PAS que l'avatar est supprimé), 'avatar:removed' { avatarId }
+ *   (SUPPRESSION réelle de l'avatar), 'avatar:updated' { avatar },
  *   'table:removed' { tableId }.
  * - Rooms : 'table:<tableId>' (messages de groupe — chat partagé PAR TABLE,
  *   avatars) et 'table:<tableId>:avatar:<avatarId>' (messages privés de cet

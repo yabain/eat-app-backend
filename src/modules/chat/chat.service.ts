@@ -231,7 +231,7 @@ export class ChatService {
       $or: [{ fromAvatarId: avatar._id }, { toAvatarId: avatar._id }],
     });
     await this.avatarModel.deleteOne({ _id: avatar._id });
-    this.realtime.emitAvatarLeft(tableId, String(avatar._id));
+    this.realtime.emitAvatarRemoved(tableId, String(avatar._id));
     return { deleted: true, messagesDeleted: messages.deletedCount || 0 };
   }
 
@@ -533,7 +533,7 @@ export class ChatService {
    *   messages (émetteur ET destinataire) ;
    * - avatars orphelins (position/siège supprimée — filet de sécurité si la
    *   cascade de TablesService a échoué partiellement ou en course) → leurs
-   *   messages + `avatar:left` ;
+   *   messages + `avatar:removed` ;
    * - messages orphelins (fromAvatarId n'existe plus).
    */
   @Cron('*/10 * * * *', { timeZone: 'Africa/Douala' })
@@ -577,9 +577,9 @@ export class ChatService {
           const avatars = await this.avatarModel.deleteMany({ _id: { $in: orphanIds } });
           messagesDeleted += messages.deletedCount || 0;
           avatarsDeleted += avatars.deletedCount || 0;
-          // avatar:left pour chaque avatar orphelin — room de sa table.
+          // avatar:removed pour chaque avatar orphelin — room de sa table.
           for (const orphan of orphans) {
-            if (orphan.tableId) this.realtime.emitAvatarLeft(String(orphan.tableId), String(orphan._id));
+            if (orphan.tableId) this.realtime.emitAvatarRemoved(String(orphan.tableId), String(orphan._id));
           }
         }
       }

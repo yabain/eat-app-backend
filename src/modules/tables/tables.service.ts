@@ -145,7 +145,7 @@ export class TablesService {
    * 4. la table ;
    * 5. émission `table:removed` à la room `table:<id>` APRÈS la suppression
    *    DB (les clients yChat se déconnectent/redirigent d'eux-mêmes — pas
-   *    d'`avatar:left` par avatar : la room est vidée par l'event unique) ;
+   *    d'`avatar:removed` par avatar : la room est vidée par l'event unique) ;
    * 6. audit log (action destructive).
    */
   async deleteTable(actor: JwtPayload, id: string) {
@@ -257,7 +257,7 @@ export class TablesService {
    * 1. avatars de la position (y compris persistants) ;
    * 2. leurs messages (fromAvatarId OU toAvatarId ∈ avatars) ;
    * 3. la position ;
-   * 4. émission `avatar:left` pour chaque avatar supprimé, APRÈS la
+   * 4. émission `avatar:removed` pour chaque avatar supprimé, APRÈS la
    *    suppression DB — les autres positions de la table continuent le chat
    *    de groupe (les messages de groupe de la table restent) ;
    * 5. audit log (action destructive).
@@ -287,7 +287,7 @@ export class TablesService {
     await this.positionModel.deleteOne({ _id: position._id });
 
     for (const avatarId of avatarIds) {
-      this.realtime.emitAvatarLeft(String(table._id), String(avatarId));
+      this.realtime.emitAvatarRemoved(String(table._id), String(avatarId));
     }
 
     await this.auditLogs.record({

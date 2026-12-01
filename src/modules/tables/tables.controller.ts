@@ -150,7 +150,7 @@ export class TablesController {
   @ApiOperation({
     summary:
       'Supprimer une position (admin/manager) — CASCADE : avatars de la ' +
-      'position (y compris persistants) + leurs messages ; émet avatar:left ' +
+      'position (y compris persistants) + leurs messages ; émet avatar:removed ' +
       'pour chaque avatar supprimé',
   })
   @ApiParam({ name: 'tableId', example: '665d58e63d7bfeb8f7f6172e' })

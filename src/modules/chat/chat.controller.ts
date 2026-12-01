@@ -113,7 +113,7 @@ export class ChatController {
   @UseGuards(JwtAuthGuard)
   @Delete('avatars/:id')
   @ApiBearerAuth('bearer')
-  @ApiOperation({ summary: 'Supprimer son avatar (cascade messages + socket avatar:left)' })
+  @ApiOperation({ summary: 'Supprimer son avatar (cascade messages + événement avatar:removed)' })
   @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
   @ApiOkResponse({ description: 'Avatar supprimé, messages en cascade' })
   deleteAvatar(@Req() req: any, @Param('id') id: string) {

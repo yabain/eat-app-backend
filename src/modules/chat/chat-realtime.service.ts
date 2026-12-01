@@ -15,7 +15,12 @@ import { Server } from 'socket.io';
  *   'table:<tableId>:avatar:<toAvatarId>' pour un message PRIVÉ (jamais
  *   diffusé à la room de la table entière : les privés d'autrui ne fuient pas).
  * - 'avatar:joined'  { avatar }
- * - 'avatar:left'    { avatarId }
+ * - 'avatar:left'    { avatarId } — PRÉSENCE uniquement : le socket d'un avatar
+ *   s'est déconnecté (reconnexions polling fréquentes). N'implique PAS une
+ *   suppression de l'avatar ; ne jamais le lire comme tel côté client.
+ * - 'avatar:removed' { avatarId } — SUPPRESSION réelle d'un avatar (suppression
+ *   par son propriétaire, nettoyage d'avatars orphelins, suppression de
+ *   position). Émis à la room 'table:<tableId>'.
  * - 'avatar:updated' { avatar }
  * - 'table:removed'  { tableId } — émis à la room 'table:<tableId>' lors du
  *   DELETE /tables/:id ; les clients yChat se déconnectent + redirigent.
@@ -83,8 +88,14 @@ export class ChatRealtimeService {
     this.server?.to(this.room(tableId)).emit('avatar:joined', { avatar });
   }
 
+  /** Présence : le socket d'un avatar s'est déconnecté (pas une suppression). */
   emitAvatarLeft(tableId: string, avatarId: string): void {
     this.server?.to(this.room(tableId)).emit('avatar:left', { avatarId });
+  }
+
+  /** Suppression réelle d'un avatar (distincte de la présence `avatar:left`). */
+  emitAvatarRemoved(tableId: string, avatarId: string): void {
+    this.server?.to(this.room(tableId)).emit('avatar:removed', { avatarId });
   }
 
   emitAvatarUpdated(tableId: string, avatar: unknown): void {
