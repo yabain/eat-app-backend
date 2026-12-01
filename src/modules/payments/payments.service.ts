@@ -314,7 +314,7 @@ export class PaymentsService implements OnModuleInit {
           path: 'orderId',
           populate: [
             { path: 'restaurantId' },
-            { path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable' },
+            { path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified' },
           ],
         })
         .sort({ createdAt: -1 })
@@ -409,8 +409,8 @@ export class PaymentsService implements OnModuleInit {
         path: 'orderId',
         populate: [
           { path: 'restaurantId' },
-          { path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable' },
-          { path: 'assignedDriverId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable' },
+          { path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified' },
+          { path: 'assignedDriverId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified' },
         ],
       });
     if (!payment) throw new NotFoundException('Payment not found');

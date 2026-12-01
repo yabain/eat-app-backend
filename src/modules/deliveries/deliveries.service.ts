@@ -597,17 +597,17 @@ export class DeliveriesService implements OnModuleInit {
             },
             {
               path: 'userId',
-              select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable',
+              select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
             },
             {
               path: 'assignedDriverId',
-              select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isDriverAvailable',
+              select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
             },
           ],
         })
         .populate({
           path: 'driverId',
-          select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isDriverAvailable',
+          select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
         })
         .sort({ createdAt: -1 })
         .skip(pagination.skip)

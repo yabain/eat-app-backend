@@ -246,11 +246,11 @@ export class OrdersService {
       { path: 'restaurantId' },
       {
         path: 'userId',
-        select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable',
+        select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
       },
       {
         path: 'assignedDriverId',
-        select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable',
+        select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
       },
     ]);
   }
@@ -664,7 +664,7 @@ export class OrdersService {
         .find(filter)
         .populate({
           path: 'userId',
-          select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable',
+          select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified',
         })
         .sort({ createdAt: -1 })
         .skip(pagination.skip)
@@ -781,8 +781,8 @@ export class OrdersService {
       this.orderModel
         .find(filter)
         .populate({ path: 'restaurantId' })
-        .populate({ path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable' })
-        .populate({ path: 'assignedDriverId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable' })
+        .populate({ path: 'userId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified' })
+        .populate({ path: 'assignedDriverId', select: 'firstName lastName email phone profileImage role restaurantId isActive isDriverAvailable isVerified' })
         .sort({ createdAt: -1 })
         .skip(pagination.skip)
         .limit(pagination.limit),

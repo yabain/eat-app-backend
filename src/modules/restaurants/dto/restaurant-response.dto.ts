@@ -23,6 +23,9 @@ export class RestaurantManagerResponseDto {
   @ApiPropertyOptional({ example: 'manager' })
   role?: string;
 
+  @ApiPropertyOptional({ example: false, description: 'Compte certifié (badge bleu)' })
+  isVerified?: boolean;
+
   @ApiPropertyOptional({ example: true })
   isActive?: boolean;
 }

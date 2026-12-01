@@ -74,8 +74,12 @@ async function bootstrap() {
   // elles ne doivent jamais être servies depuis le cache du navigateur ou d'un proxy.
   // Sans cet en-tête, un reverse proxy peut ajouter un `max-age` long et une liste
   // chargée avant un upload reste périmée après l'upload.
+  // Exception : les pages de partage (aperçus WhatsApp / réseaux sociaux) sont publiques,
+  // sans donnée personnelle, et définissent leur propre Cache-Control (share.controller.ts).
+  const selfCachingPublicPrefixes = ['/api/share/'];
   app.use((req, res, next) => {
     if (!req.path.startsWith('/api')) return next();
+    if (selfCachingPublicPrefixes.some((prefix) => req.path.startsWith(prefix))) return next();
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');

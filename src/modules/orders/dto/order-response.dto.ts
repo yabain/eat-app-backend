@@ -24,6 +24,9 @@ export class OrderUserResponseDto {
 
   @ApiPropertyOptional({ example: 'client' })
   role?: string;
+
+  @ApiPropertyOptional({ example: false, description: 'Compte certifié (badge bleu)' })
+  isVerified?: boolean;
 }
 
 export class OrderRestaurantResponseDto {

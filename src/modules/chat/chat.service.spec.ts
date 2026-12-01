@@ -65,6 +65,12 @@ function makeService(overrides: Record<string, any> = {}) {
   const restaurantModel: any = {
     findOne: jest.fn().mockResolvedValue(null),
   };
+  const userModel: any = {
+    // Chaînable : findById(...).select(...).lean(). null → aucun user certifié.
+    findById: jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+    }),
+  };
   const cronLease = { acquire: jest.fn().mockResolvedValue(true) };
   const realtime = new ChatRealtimeService();
   const emitSpies = {
@@ -81,6 +87,7 @@ function makeService(overrides: Record<string, any> = {}) {
     overrides.avatarModel || avatarModel,
     overrides.messageModel || messageModel,
     overrides.restaurantModel || restaurantModel,
+    overrides.userModel || userModel,
     realtime,
     overrides.cronLease || cronLease,
   );
@@ -91,6 +98,7 @@ function makeService(overrides: Record<string, any> = {}) {
     avatarModel: overrides.avatarModel || avatarModel,
     messageModel: overrides.messageModel || messageModel,
     restaurantModel: overrides.restaurantModel || restaurantModel,
+    userModel: overrides.userModel || userModel,
     cronLease: overrides.cronLease || cronLease,
     realtime,
     emitSpies,
@@ -221,6 +229,37 @@ describe('ChatService — avatars', () => {
     expect(payload.expiresAt.getTime()).toBeGreaterThanOrEqual(before + CHAT_AVATAR_TTL_HOURS * 3600 * 1000 - 1000);
     // Émission sur la room de LA TABLE (chat partagé par table).
     expect(emitSpies.avatarJoined).toHaveBeenCalledWith(String(TABLE_ID), expect.anything());
+  });
+
+  it('createAvatar : utilisateur certifié → avatar créé vérifié (isVerified: true)', async () => {
+    const { service, positionModel, avatarModel, userModel } = makeService();
+    positionModel.findById = jest.fn().mockResolvedValue(position);
+    // Le user lié (actor.sub) est certifié → le nouvel avatar hérite du badge.
+    (userModel as any).findById = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ isVerified: true }) }),
+    });
+    const avatar = await service.createAvatar(manager, {
+      positionId: String(POSITION_ID),
+      pseudo: 'Jean237',
+      sex: 'M',
+      photoUrl: '/uploads/avatars/a.png',
+    });
+    expect((avatar as any).isVerified).toBe(true);
+    expect((avatarModel as any).create.mock.calls[0][0].isVerified).toBe(true);
+  });
+
+  it('createAvatar : utilisateur non certifié → avatar non vérifié (isVerified: false)', async () => {
+    const { service, positionModel, avatarModel } = makeService();
+    positionModel.findById = jest.fn().mockResolvedValue(position);
+    // userModel.findById retombe sur null (défaut) → isVerified false.
+    const avatar = await service.createAvatar(manager, {
+      positionId: String(POSITION_ID),
+      pseudo: 'Jean237',
+      sex: 'M',
+      photoUrl: '/uploads/avatars/a.png',
+    });
+    expect((avatar as any).isVerified).toBe(false);
+    expect((avatarModel as any).create.mock.calls[0][0].isVerified).toBe(false);
   });
 
   it('createAvatar : position inexistante ou inactive → 404', async () => {

@@ -34,6 +34,7 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { UpdateProfileImageDto } from './dto/update-profile-image.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { VerifyUserDto } from './dto/verify-user.dto';
 import { UsersService } from './users.service';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { PaginatedUsersResponseDto, ProfileImageResponseDto, UserResponseDto } from './dto/user-response.dto';
@@ -325,6 +326,16 @@ export class UsersController {
   @ApiOkResponse({ description: 'Utilisateur désactivé', type: UserResponseDto })
   deactivate(@Param('id') id: string) {
     return this.usersService.deactivateUser(id);
+  }
+
+  @Roles(UserRole.ADMIN)
+  @Patch(':id/verify')
+  @ApiOperation({ summary: 'Certifier / retirer la certification d\u2019un utilisateur (admin, badge bleu)' })
+  @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
+  @ApiBody({ type: VerifyUserDto })
+  @ApiOkResponse({ description: 'Statut de certification mis à jour', type: UserResponseDto })
+  verify(@Param('id') id: string, @Body() dto: VerifyUserDto) {
+    return this.usersService.setVerified(id, dto.isVerified);
   }
 
   @Roles(UserRole.ADMIN)

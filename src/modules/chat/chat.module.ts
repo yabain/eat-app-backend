@@ -7,6 +7,7 @@ import { ChatUser, ChatUserSchema } from '../../database/schemas/chat-user.schem
 import { Restaurant, RestaurantSchema } from '../../database/schemas/restaurant.schema';
 import { Table, TableSchema } from '../../database/schemas/table.schema';
 import { TablePosition, TablePositionSchema } from '../../database/schemas/table-position.schema';
+import { User, UserSchema } from '../../database/schemas/user.schema';
 import { ChatController } from './chat.controller';
 import { ChatGateway } from './chat.gateway';
 import { ChatRealtimeService } from './chat-realtime.service';
@@ -29,6 +30,8 @@ import { ChatService } from './chat.service';
       { name: ChatMessage.name, schema: ChatMessageSchema },
       // Écran d'accueil yChat : nom + logo du restaurant avant connexion.
       { name: Restaurant.name, schema: RestaurantSchema },
+      // Lecture de User.isVerified pour certifier les avatars d'un user certifié.
+      { name: User.name, schema: UserSchema },
     ]),
     JwtModule.registerAsync({
       imports: [ConfigModule],

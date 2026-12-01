@@ -28,6 +28,7 @@ import { FavoritesModule } from './modules/favorites/favorites.module';
 import { MerlinModule } from './modules/merlin/merlin.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { TablesModule } from './modules/tables/tables.module';
+import { ShareModule } from './modules/share/share.module';
 import { CronLeaseModule } from './common/cron-lease/cron-lease.module';
 import { CryptoModule } from './common/crypto/crypto.module';
 
@@ -67,6 +68,7 @@ import { CryptoModule } from './common/crypto/crypto.module';
     MerlinModule,
     ChatModule,
     TablesModule,
+    ShareModule,
     CronLeaseModule,
     CryptoModule,
   ],

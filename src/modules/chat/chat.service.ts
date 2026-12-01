@@ -17,6 +17,7 @@ import { CHAT_MESSAGE_TTL_HOURS } from '../../database/schemas/chat-message.sche
 import { CHAT_AVATAR_TTL_HOURS, ChatUser, ChatUserDocument } from '../../database/schemas/chat-user.schema';
 import { Restaurant, RestaurantDocument } from '../../database/schemas/restaurant.schema';
 import { Table, TableDocument } from '../../database/schemas/table.schema';
+import { User, UserDocument } from '../../database/schemas/user.schema';
 import { TablePosition, TablePositionDocument } from '../../database/schemas/table-position.schema';
 import { CreateChatAvatarDto } from './dto/create-chat-avatar.dto';
 import { UpdateChatAvatarDto } from './dto/update-chat-avatar.dto';
@@ -33,6 +34,7 @@ export class ChatService {
     @InjectModel(ChatUser.name) private readonly avatarModel: Model<ChatUserDocument>,
     @InjectModel(ChatMessage.name) private readonly messageModel: Model<ChatMessageDocument>,
     @InjectModel(Restaurant.name) private readonly restaurantModel: Model<RestaurantDocument>,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     private readonly realtime: ChatRealtimeService,
     private readonly cronLease: CronLeaseService,
   ) {}
@@ -131,6 +133,15 @@ export class ChatService {
     const isPersistant = !!dto.isPersistant;
     if (isPersistant && !actor?.sub) throw new BadRequestException('isPersistant requiert un utilisateur authentifié');
 
+    // Certification : un avatar créé par un utilisateur certifié est créé
+    // vérifié (badge bleu). Vérification silencieuse : si l'utilisateur est
+    // introuvable, l'avatar reste non vérifié (défaut).
+    let isVerified = false;
+    if (actor?.sub) {
+      const owner = await this.userModel.findById(actor.sub).select('isVerified').lean();
+      isVerified = !!(owner as any)?.isVerified;
+    }
+
     const payload: any = {
       restaurantId: position.restaurantId,
       positionId: position._id,
@@ -141,7 +152,7 @@ export class ChatService {
       sex: dto.sex,
       photoUrl: dto.photoUrl,
       status: 'online',
-      isVerified: false,
+      isVerified,
       isPersistant,
       userId: actor?.sub ? new Types.ObjectId(actor.sub) : null,
       socialUrls: dto.socialUrls || {},

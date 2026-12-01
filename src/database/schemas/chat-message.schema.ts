@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Types } from 'mongoose';
+import { HydratedDocument, SchemaTypes, Types } from 'mongoose';
 export type ChatMessageDocument = HydratedDocument<ChatMessage>;
 
 export const CHAT_MESSAGE_TTL_HOURS = 10;
@@ -11,15 +11,15 @@ export const CHAT_MESSAGE_TTL_HOURS = 10;
  */
 @Schema({ timestamps: true })
 export class ChatMessage {
-  @Prop({ type: Types.ObjectId, ref: 'Restaurant', required: true }) restaurantId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'Restaurant', required: true }) restaurantId: Types.ObjectId;
   /** Table du chat (groupe + privés) — les positions ne portent plus les messages. */
-  @Prop({ type: Types.ObjectId, ref: 'Table', required: true }) tableId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, ref: 'ChatUser', required: true }) fromAvatarId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'Table', required: true }) tableId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'ChatUser', required: true }) fromAvatarId: Types.ObjectId;
   /** null = message de groupe (toute la table). */
-  @Prop({ type: Types.ObjectId, ref: 'ChatUser', default: null }) toAvatarId?: Types.ObjectId | null;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'ChatUser', default: null }) toAvatarId?: Types.ObjectId | null;
   @Prop({ required: true, maxlength: 1000 }) content: string;
   /** Message cité dans une réponse (« reply » type WhatsApp). null/vide = aucune réponse. */
-  @Prop({ type: Types.ObjectId, ref: 'ChatMessage', default: null })
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'ChatMessage', default: null })
   replyToId?: Types.ObjectId | null;
   /**
    * Statut de livraison (messages PRIVÉS uniquement) :

@@ -4,6 +4,8 @@ import { Model, SortOrder, Types } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { Delivery, DeliveryDocument } from '../../database/schemas/delivery.schema';
+import { ChatUser, ChatUserDocument } from '../../database/schemas/chat-user.schema';
+import { ChatRealtimeService } from '../chat/chat-realtime.service';
 import { UserRole } from '../../common/enums/roles.enum';
 import { buildPaginationMeta, normalizePagination } from '../../common/pagination/paginate';
 import { buildContainsRegex, parseBooleanQuery } from '../../common/utils/search.util';
@@ -20,6 +22,8 @@ export class UsersService {
   constructor(
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @InjectModel(Delivery.name) private deliveryModel: Model<DeliveryDocument>,
+    @InjectModel(ChatUser.name) private chatUserModel: Model<ChatUserDocument>,
+    private readonly chatRealtime: ChatRealtimeService,
   ) {}
 
   private sanitizeRoleForManager(role?: UserRole) {
@@ -372,6 +376,36 @@ export class UsersService {
       { new: true },
     ).select('-passwordHash');
     if (!user) throw new NotFoundException('User not found');
+    return user;
+  }
+
+  /** Certifie / retire la certification d'un utilisateur (admin, badge bleu).
+   *  Synchronise aussi les avatars yChat liés (userId) pour propager le badge,
+   *  et émet `avatar:updated` en temps réel vers chaque table concernée afin
+   *  que le badge apparaisse immédiatement sur les clients connectés. */
+  async setVerified(id: string, isVerified: boolean) {
+    const user = await this.userModel.findByIdAndUpdate(
+      id,
+      { isVerified },
+      { new: true },
+    ).select('-passwordHash');
+    if (!user) throw new NotFoundException('User not found');
+
+    // Mise à jour des avatars yChat créés par cet utilisateur.
+    await this.chatUserModel.updateMany(
+      { userId: user._id },
+      { $set: { isVerified: !!isVerified } },
+    );
+
+    // Temps réel : re-propagation de chaque avatar à sa table (badge immédiat).
+    const avatars = await this.chatUserModel.find({ userId: user._id });
+    for (const avatar of avatars) {
+      const tableId = String(avatar.tableId || '');
+      if (tableId) {
+        this.chatRealtime.emitAvatarUpdated(tableId, avatar);
+      }
+    }
+
     return user;
   }
 }

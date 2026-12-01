@@ -23,6 +23,9 @@ export class AuthUserResponseDto {
   @ApiProperty({ example: true })
   isActive: boolean;
 
+  @ApiProperty({ example: false, description: 'Compte certifié (badge bleu)' })
+  isVerified: boolean;
+
   @ApiProperty({ enum: UserRole, example: UserRole.CLIENT })
   role: UserRole;
 

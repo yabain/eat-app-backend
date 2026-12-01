@@ -63,7 +63,7 @@ export class FeedbacksService {
         .find(filter)
         .populate({
           path: 'userId',
-          select: 'firstName lastName email phone profileImage role restaurantId isActive',
+          select: 'firstName lastName email phone profileImage role restaurantId isActive isVerified',
         })
         .sort({ createdAt: -1 })
         .skip(pagination.skip)
@@ -88,7 +88,7 @@ export class FeedbacksService {
       { new: true },
     ).populate({
       path: 'userId',
-      select: 'firstName lastName email phone profileImage role restaurantId isActive',
+      select: 'firstName lastName email phone profileImage role restaurantId isActive isVerified',
     });
     if (!feedback) throw new NotFoundException('Feedback not found');
     return feedback;

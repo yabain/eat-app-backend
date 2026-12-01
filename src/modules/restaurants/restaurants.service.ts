@@ -34,7 +34,7 @@ export class RestaurantsService {
   private populateManager(query: any) {
     return query.populate({
       path: 'managerId',
-      select: 'firstName lastName email phone role isActive profileImage restaurantId',
+      select: 'firstName lastName email phone role isActive profileImage restaurantId isVerified',
     });
   }
 
@@ -376,7 +376,7 @@ export class RestaurantsService {
 
     return this.userModel
       .find(filter)
-      .select('firstName lastName email phone profileImage role restaurantId isActive')
+      .select('firstName lastName email phone profileImage role restaurantId isActive isVerified')
       .sort({ firstName: 1, lastName: 1, email: 1 })
       .limit(Math.min(Math.max(Number(limit || 20), 1), 50));
   }

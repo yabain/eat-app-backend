@@ -30,6 +30,10 @@ export class UserResponseDto {
   @ApiProperty({ example: true })
   isActive: boolean;
 
+  /** Certification admin — badge bleu (défaut false). */
+  @ApiProperty({ example: false })
+  isVerified: boolean;
+
   @ApiPropertyOptional({ example: true, description: 'Disponibilité pour les utilisateurs livreurs' })
   isDriverAvailable?: boolean;
 

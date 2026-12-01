@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Types } from 'mongoose';
+import { HydratedDocument, SchemaTypes, Types } from 'mongoose';
 export type ChatUserDocument = HydratedDocument<ChatUser>;
 
 export const CHAT_AVATAR_TTL_HOURS = 12;
@@ -16,10 +16,10 @@ export const CHAT_AVATAR_TTL_HOURS = 12;
  */
 @Schema({ timestamps: true })
 export class ChatUser {
-  @Prop({ type: Types.ObjectId, ref: 'Restaurant', required: true }) restaurantId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, ref: 'TablePosition', required: true }) positionId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'Restaurant', required: true }) restaurantId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'TablePosition', required: true }) positionId: Types.ObjectId;
   /** Table du siège scanné — dénormalisée depuis la position à la création. */
-  @Prop({ type: Types.ObjectId, ref: 'Table', required: true }) tableId: Types.ObjectId;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'Table', required: true }) tableId: Types.ObjectId;
   /** Pseudo public : alphanumérique strict (pas de ponctuation/emoji). */
   @Prop({ required: true, match: /^[a-zA-Z0-9]+$/ }) pseudo: string;
   @Prop({ required: true, enum: ['M', 'F'] }) sex: 'M' | 'F';
@@ -38,7 +38,7 @@ export class ChatUser {
   /** Persistant = ne porte PAS de expiresAt (champ absent) → jamais expiré. */
   @Prop({ default: false }) isPersistant: boolean;
   /** User authentifié propriétaire de l'avatar (tracé à la création). */
-  @Prop({ type: Types.ObjectId, ref: 'User', default: null }) userId?: Types.ObjectId | null;
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'User', default: null }) userId?: Types.ObjectId | null;
   /** now + 12h pour les avatars non persistants. ABSENT si persistant. */
   @Prop() expiresAt?: Date;
 }

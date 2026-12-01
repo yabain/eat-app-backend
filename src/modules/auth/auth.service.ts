@@ -411,6 +411,8 @@ export class AuthService {
       phone: user.phone || null,
       profileImage: user.profileImage || null,
       isActive: user.isActive,
+      // Certification (badge bleu) : doit suivre l'état réel en base.
+      isVerified: !!user.isVerified,
       role: user.role,
       restaurantId: user.restaurantId ? user.restaurantId.toString() : null,
       authProvider: user.authProvider || 'local',
