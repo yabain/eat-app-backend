@@ -24,9 +24,9 @@ export function accountCreatedWhatsappTemplate(input: { firstName?: string; logi
   return lines([
     `Bonjour ${input.firstName || ' chèr utilisateur'},`,
     '\n',
-    `Toute l'équipe de Eat vous souhaite la bienvenue !`,
+    `Toute l'équipe de *Eat App* vous souhaite la bienvenue !`,
     'Vous pouvez désormais commander vos repas et suivre vos commandes depuis votre espace client.\n',
-    link('Ouvrir Eat App:', input.loginUrl),
+    link('Ouvrez Eat App:', input.loginUrl),
   ]);
 }
 

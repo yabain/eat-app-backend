@@ -21,6 +21,12 @@ export class UserResponseDto {
   @ApiPropertyOptional({ example: '/uploads/profiles/avatar.png' })
   profileImage?: string;
 
+  @ApiPropertyOptional({
+    description: 'Liens de réseaux sociaux (web, facebook, snapchat, instagram, tiktok, linkedin)',
+    example: { instagram: 'https://instagram.com/mon-profil' },
+  })
+  socialUrls?: Record<string, string>;
+
   @ApiProperty({ enum: UserRole, example: UserRole.CLIENT })
   role: UserRole;
 

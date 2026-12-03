@@ -410,6 +410,7 @@ export class AuthService {
       lastName: user.lastName || null,
       phone: user.phone || null,
       profileImage: user.profileImage || null,
+      socialUrls: user.socialUrls || {},
       isActive: user.isActive,
       // Certification (badge bleu) : doit suivre l'état réel en base.
       isVerified: !!user.isVerified,

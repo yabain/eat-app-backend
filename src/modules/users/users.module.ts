@@ -6,6 +6,7 @@ import { ChatUser, ChatUserSchema } from '../../database/schemas/chat-user.schem
 import { ChatModule } from '../chat/chat.module';
 import { UsersService } from './users.service';
 import { UsersController } from './users.controller';
+import { UsersPublicController } from './users.public.controller';
 
 @Module({
   imports: [
@@ -20,7 +21,7 @@ import { UsersController } from './users.controller';
     ]),
   ],
   providers: [UsersService],
-  controllers: [UsersController],
+  controllers: [UsersController, UsersPublicController],
   exports: [UsersService],
 })
 export class UsersModule {}

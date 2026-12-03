@@ -39,10 +39,15 @@ export class UsersService {
     return bcrypt.hash(password, 10);
   }
 
-  private async assertPhoneAvailable(phone?: string, excludedUserId?: string) {
+  private async assertPhoneAvailable(phone?: string, excludedUserId?: string, currentPhone?: string) {
     if (!phone) return;
 
     const localPhone = phone.startsWith('237') ? phone.slice(3) : phone;
+    // Numéro inchangé : ne pas bloquer l'enregistrement du profil à cause d'une
+    // duplication historique déjà présente en base (aucun nouveau doublon créé).
+    const currentLocalPhone = currentPhone?.startsWith('237') ? currentPhone.slice(3) : currentPhone;
+    if (currentLocalPhone && currentLocalPhone === localPhone) return;
+
     const filter: any = { phone: { $in: [localPhone, `237${localPhone}`] } };
     if (excludedUserId) filter._id = { $ne: excludedUserId };
 
@@ -169,7 +174,7 @@ export class UsersService {
       await deleteLocalUpload(dto.profileImage);
       throw new NotFoundException('User not found');
     }
-    await this.assertPhoneAvailable(dto.phone, id);
+    await this.assertPhoneAvailable(dto.phone, id, existing.phone);
     const payload: any = { ...dto };
     if (dto.email) payload.email = dto.email.toLowerCase();
     if (dto.password) payload.passwordHash = await this.hashPassword(dto.password);
@@ -196,6 +201,8 @@ export class UsersService {
       phone: dto.phone,
       profileImage: dto.profileImage,
     };
+    // Objet complet (éventuellement vide) : permet aussi d'effacer tous les liens.
+    if (dto.socialUrls !== undefined) payload.socialUrls = dto.socialUrls;
     if (actor.role === UserRole.DRIVER && dto.isDriverAvailable !== undefined) {
       if (dto.isDriverAvailable === true) {
         const activeDelivery = await this.deliveryModel.exists({
@@ -216,7 +223,7 @@ export class UsersService {
       await deleteLocalUpload(payload.profileImage);
       throw new NotFoundException('User not found');
     }
-    await this.assertPhoneAvailable(payload.phone, id);
+    await this.assertPhoneAvailable(payload.phone, id, existing.phone);
     const user = await this.withPhoneConflictHandling(() =>
       this.userModel.findByIdAndUpdate(id, payload, { new: true }).select('-passwordHash').exec(),
     );
@@ -298,7 +305,7 @@ export class UsersService {
       throw new ForbiddenException('You can only manage employees from your restaurant');
     }
 
-    await this.assertPhoneAvailable(dto.phone, id);
+    await this.assertPhoneAvailable(dto.phone, id, employee.phone);
     const payload: any = { ...dto };
     if (dto.email) payload.email = dto.email.toLowerCase();
     if (dto.password) payload.passwordHash = await this.hashPassword(dto.password);
