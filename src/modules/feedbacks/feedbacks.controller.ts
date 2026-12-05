@@ -60,7 +60,7 @@ export class FeedbacksController {
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 10 })
   @ApiOkResponse({ description: 'Liste paginée complète des feedbacks', type: PaginatedFeedbacksResponseDto })
   listByEntityForAdmin(@Param('entityId') entityId: string, @Query() query: ListFeedbacksQueryDto) {
-    return this.service.listByEntity(entityId, query.page, query.limit, true);
+    return this.service.listByEntity(entityId, query.page, query.limit, true, true);
   }
 
   @Get('entity/:entityId/stats')

@@ -201,13 +201,22 @@ export class CartsService {
   }
 
   async removeItem(userId: string, menuItemId: string) {
-    const cart = await this.findOrCreateCart(userId);
-    const item = cart.items.find((i) => String(i.menuItemId) === menuItemId);
-    if (!item) throw new NotFoundException('Item not found in cart');
+    if (!Types.ObjectId.isValid(menuItemId)) throw new NotFoundException('Item not found in cart');
+    const userObjectId = new Types.ObjectId(userId);
+    const itemObjectId = new Types.ObjectId(menuItemId);
 
-    cart.items = cart.items.filter((i) => String(i.menuItemId) !== menuItemId) as any;
-    if (cart.items.length === 0) cart.restaurantId = null;
-    await cart.save();
+    // Suppression atomique ($pull) : deux retraits simultanés ne peuvent plus
+    // s'écraser (avant : lecture puis save() du tableau → VersionError / ligne perdue).
+    const cart = await this.cartModel.findOneAndUpdate(
+      { userId: userObjectId, 'items.menuItemId': itemObjectId },
+      { $pull: { items: { menuItemId: itemObjectId } } },
+      { new: true },
+    );
+    if (!cart) throw new NotFoundException('Item not found in cart');
+
+    if (cart.items.length === 0 && cart.restaurantId) {
+      await this.cartModel.updateOne({ _id: cart._id, items: { $size: 0 } }, { $set: { restaurantId: null } });
+    }
     return this.populateCart(cart._id);
   }
 

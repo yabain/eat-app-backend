@@ -32,6 +32,7 @@ import {
   allowedManualOrderStatuses,
   canManuallyTransitionOrderStatus,
 } from '../../common/utils/order-status-transition.util';
+import { effectiveDeliveryFee } from '../../common/utils/delivery-tariff.util';
 
 @Injectable()
 export class OrdersService {
@@ -410,7 +411,8 @@ export class OrdersService {
     const itemsSubtotal = items.reduce((sum, i) => sum + i.subtotal, 0);
     const packagingTotal = items.reduce((sum, i) => sum + i.packagingCost * i.quantity, 0);
     const categorySystemFeeTotal = items.reduce((sum, i) => sum + i.systemFeeTotal, 0);
-    const deliveryFee = zone.deliveryFee;
+    // Tarif de nuit (20h30–8h00) si la zone en a un, sinon tarif du jour.
+    const deliveryFee = effectiveDeliveryFee(zone);
     const deliveryEstimateMinutes = Number(zone.time || 0);
     const feeType = process.env.PLATFORM_FEE_TYPE || 'fixed'; // if fixed, PLATFORM_FEE_VALUE=value. if percentage, PLATFORM_FEE_VALUE=percentage
     const feeValue = Number(process.env.PLATFORM_FEE_VALUE || 0);

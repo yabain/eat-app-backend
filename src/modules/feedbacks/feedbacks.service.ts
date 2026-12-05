@@ -6,6 +6,11 @@ import { Feedback, FeedbackDocument } from '../../database/schemas/feedback.sche
 import { CreateFeedbackDto } from './dto/create-feedback.dto';
 import { UpdateMyFeedbackDto } from './dto/update-my-feedback.dto';
 
+/** Auteur d'un avis vu publiquement : aucun email, téléphone, rôle ni rattachement interne. */
+const PUBLIC_AUTHOR_SELECT = 'firstName lastName profileImage isVerified';
+/** Auteur d'un avis vu par l'administration uniquement. */
+const ADMIN_AUTHOR_SELECT = 'firstName lastName email phone profileImage role restaurantId isActive isVerified';
+
 @Injectable()
 export class FeedbacksService {
   constructor(@InjectModel(Feedback.name) private feedbackModel: Model<FeedbackDocument>) {}
@@ -50,7 +55,7 @@ export class FeedbacksService {
     return feedback;
   }
 
-  async listByEntity(entityId: string, page?: number, limit?: number, includeInactive = false) {
+  async listByEntity(entityId: string, page?: number, limit?: number, includeInactive = false, forAdmin = false) {
     if (!Types.ObjectId.isValid(entityId)) {
       throw new BadRequestException('entityId must be a mongodb id');
     }
@@ -63,7 +68,7 @@ export class FeedbacksService {
         .find(filter)
         .populate({
           path: 'userId',
-          select: 'firstName lastName email phone profileImage role restaurantId isActive isVerified',
+          select: forAdmin ? ADMIN_AUTHOR_SELECT : PUBLIC_AUTHOR_SELECT,
         })
         .sort({ createdAt: -1 })
         .skip(pagination.skip)

@@ -17,8 +17,11 @@ export class DeliveryZoneResponseDto {
   @ApiPropertyOptional({ example: 'https://maps.google.com/?q=5.0,10.0' })
   mapLink?: string;
 
-  @ApiProperty({ example: 1500 })
+  @ApiProperty({ example: 1500, description: 'Tarif du jour' })
   deliveryFee: number;
+
+  @ApiPropertyOptional({ example: 2000, description: 'Tarif de nuit (20h30–8h00)' })
+  nightDeliveryFee?: number;
 
   @ApiProperty({ example: 25, description: 'Durée estimée de livraison en minutes' })
   time: number;
