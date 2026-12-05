@@ -8,9 +8,9 @@ export class DeliveryZone {
   @Prop({ required: true }) district: string;
   @Prop() details?: string;
   @Prop() mapLink?: string;
-  /** Tarif du jour (hors plage de nuit 20h30–8h00). */
+  /** Tarif du jour (hors plage de nuit configurée dans les paramètres plateforme). */
   @Prop({ required: true }) deliveryFee: number;
-  /** Tarif de nuit (20h30–8h00). Absent = le tarif du jour s'applique. */
+  /** Tarif de nuit (plage configurée dans les paramètres plateforme). Absent = le tarif du jour s'applique. */
   @Prop({ min: 0 }) nightDeliveryFee?: number;
   @Prop({ type: Number, default: 0 }) time: number;
   @Prop({ default: true }) isActive: boolean;

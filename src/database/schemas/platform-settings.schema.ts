@@ -1,5 +1,9 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
+import {
+  DEFAULT_NIGHT_TARIFF_END_TIME,
+  DEFAULT_NIGHT_TARIFF_START_TIME,
+} from '../../common/utils/delivery-tariff.util';
 
 export type PlatformSettingsDocument = HydratedDocument<PlatformSettings>;
 
@@ -64,6 +68,16 @@ export class PlatformOrderingSettings {
 export const PlatformOrderingSettingsSchema = SchemaFactory.createForClass(PlatformOrderingSettings);
 
 @Schema({ _id: false })
+export class PlatformDeliverySettings {
+  /** Début de la plage tarifaire de nuit, format HH:mm (fuseau `ordering.timezone`). */
+  @Prop({ default: DEFAULT_NIGHT_TARIFF_START_TIME, trim: true }) nightStartTime: string;
+  /** Fin de la plage tarifaire de nuit (exclue), format HH:mm. */
+  @Prop({ default: DEFAULT_NIGHT_TARIFF_END_TIME, trim: true }) nightEndTime: string;
+}
+
+export const PlatformDeliverySettingsSchema = SchemaFactory.createForClass(PlatformDeliverySettings);
+
+@Schema({ _id: false })
 export class PlatformWhatsappGateway {
   @Prop({ default: '' }) url: string;
   @Prop({ default: '' }) encryptedPassword: string;
@@ -93,6 +107,9 @@ export class PlatformSettings {
 
   @Prop({ type: PlatformOrderingSettingsSchema, default: () => ({}) })
   ordering: PlatformOrderingSettings;
+
+  @Prop({ type: PlatformDeliverySettingsSchema, default: () => ({}) })
+  delivery: PlatformDeliverySettings;
 
   @Prop({ type: [PlatformSocialLinkSchema], default: [] })
   socialLinks: PlatformSocialLink[];

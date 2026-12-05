@@ -20,7 +20,7 @@ export class DeliveryZoneResponseDto {
   @ApiProperty({ example: 1500, description: 'Tarif du jour' })
   deliveryFee: number;
 
-  @ApiPropertyOptional({ example: 2000, description: 'Tarif de nuit (20h30–8h00)' })
+  @ApiPropertyOptional({ example: 2000, description: 'Tarif de nuit (plage configurée dans les paramètres plateforme)' })
   nightDeliveryFee?: number;
 
   @ApiProperty({ example: 25, description: 'Durée estimée de livraison en minutes' })

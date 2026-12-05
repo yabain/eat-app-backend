@@ -15,6 +15,16 @@ import {
   UpdateWhatsappGatewayDto,
 } from './dto/platform-settings.dto';
 import { currentHourInTz, isOrderingOpen } from '../../common/utils/ordering-window.util';
+import {
+  DEFAULT_NIGHT_TARIFF_END_MINUTES,
+  DEFAULT_NIGHT_TARIFF_END_TIME,
+  DEFAULT_NIGHT_TARIFF_START_MINUTES,
+  DEFAULT_NIGHT_TARIFF_START_TIME,
+  DELIVERY_TARIFF_TIMEZONE,
+  NightTariffWindow,
+  normalizeTimeOfDay,
+  parseTimeToMinutes,
+} from '../../common/utils/delivery-tariff.util';
 import { CryptoService } from '../../common/crypto/crypto.service';
 
 @Injectable()
@@ -43,7 +53,7 @@ export class PlatformSettingsService {
   }
 
   async updateSettings(dto: UpdatePlatformSettingsDto) {
-    await this.getOrCreateSettings();
+    const settings = await this.getOrCreateSettings();
     const set: Record<string, unknown> = {};
 
     if (dto.contact) {
@@ -76,6 +86,45 @@ export class PlatformSettingsService {
         const tz = String(dto.ordering.timezone || '').trim() || 'Africa/Douala';
         set['ordering.timezone'] = tz;
       }
+    }
+
+    if (dto.delivery) {
+      const current = ((settings.toObject() as any).delivery || {}) as {
+        nightStartTime?: string;
+        nightEndTime?: string;
+      };
+
+      let nightStartTime =
+        normalizeTimeOfDay(current.nightStartTime) || DEFAULT_NIGHT_TARIFF_START_TIME;
+      let nightEndTime =
+        normalizeTimeOfDay(current.nightEndTime) || DEFAULT_NIGHT_TARIFF_END_TIME;
+
+      if (dto.delivery.nightStartTime !== undefined) {
+        const normalized = normalizeTimeOfDay(dto.delivery.nightStartTime);
+        if (!normalized) {
+          throw new BadRequestException('nightStartTime doit être au format HH:mm');
+        }
+        nightStartTime = normalized;
+      }
+
+      if (dto.delivery.nightEndTime !== undefined) {
+        const normalized = normalizeTimeOfDay(dto.delivery.nightEndTime);
+        if (!normalized) {
+          throw new BadRequestException('nightEndTime doit être au format HH:mm');
+        }
+        nightEndTime = normalized;
+      }
+
+      if (nightStartTime === nightEndTime) {
+        throw new BadRequestException(
+          'nightStartTime et nightEndTime doivent être différents',
+        );
+      }
+
+      // On écrit toujours les deux bornes pour garantir un sous-document complet
+      // (utile si la plage n'existait pas encore sur un document historique).
+      set['delivery.nightStartTime'] = nightStartTime;
+      set['delivery.nightEndTime'] = nightEndTime;
     }
 
     if (dto.merlinEnabled !== undefined) {
@@ -202,6 +251,28 @@ export class PlatformSettingsService {
       isCurrentlyOpen: isOrderingOpen(startHour, endHour, timezone, now),
       currentHour: currentHourInTz(now, timezone),
       checkedAt: now.toISOString(),
+    };
+  }
+
+  /**
+   * Plage horaire de tarification de nuit des livraisons, issue des paramètres
+   * plateforme (`delivery`). Le fuseau utilisé est celui des heures de service
+   * (`ordering.timezone`) afin de garder une seule horloge de référence.
+   */
+  async getNightTariffWindow(): Promise<NightTariffWindow> {
+    const settings = await this.getOrCreateSettings();
+    const obj = settings.toObject() as any;
+    const delivery = obj.delivery || {};
+    return {
+      startMinutes: parseTimeToMinutes(
+        delivery.nightStartTime,
+        DEFAULT_NIGHT_TARIFF_START_MINUTES,
+      ),
+      endMinutes: parseTimeToMinutes(
+        delivery.nightEndTime,
+        DEFAULT_NIGHT_TARIFF_END_MINUTES,
+      ),
+      timezone: obj.ordering?.timezone || DELIVERY_TARIFF_TIMEZONE,
     };
   }
 

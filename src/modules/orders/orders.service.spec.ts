@@ -87,7 +87,14 @@ describe('OrdersService — commandes on-site', () => {
     deliveryModel = { findOne: jest.fn() };
     notifications = {};
     inventory = { adjustStock: jest.fn().mockResolvedValue({}) };
-    platformSettings = { assertOrderingOpen: jest.fn().mockResolvedValue(undefined) };
+    platformSettings = {
+      assertOrderingOpen: jest.fn().mockResolvedValue(undefined),
+      getNightTariffWindow: jest.fn().mockResolvedValue({
+        startMinutes: 20 * 60 + 30,
+        endMinutes: 8 * 60,
+        timezone: 'Africa/Douala',
+      }),
+    };
     payments = {};
     auditLogs = { record: jest.fn() };
 

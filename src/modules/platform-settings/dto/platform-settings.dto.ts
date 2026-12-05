@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEmail, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsNumber, IsOptional, IsString, Matches, ValidateNested } from 'class-validator';
 import { IsCmPhone, NormalizeOptionalCmPhone } from '../../../common/validators/cm-phone.validator';
 
 export class PlatformContactSettingsDto {
@@ -73,6 +73,29 @@ export class PlatformOrderingSettingsDto {
   timezone?: string;
 }
 
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export class PlatformDeliverySettingsDto {
+  @ApiPropertyOptional({
+    example: '20:30',
+    description:
+      'Début de la plage tarifaire de nuit (HH:mm). Le fuseau utilisé est celui des heures de service (`ordering.timezone`).',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_OF_DAY_PATTERN, { message: 'nightStartTime doit être au format HH:mm' })
+  nightStartTime?: string;
+
+  @ApiPropertyOptional({
+    example: '08:00',
+    description: 'Fin de la plage tarifaire de nuit, exclue (HH:mm).',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(TIME_OF_DAY_PATTERN, { message: 'nightEndTime doit être au format HH:mm' })
+  nightEndTime?: string;
+}
+
 export class UpdatePlatformSettingsDto {
   @ApiPropertyOptional({ type: PlatformContactSettingsDto })
   @IsOptional()
@@ -85,6 +108,12 @@ export class UpdatePlatformSettingsDto {
   @ValidateNested()
   @Type(() => PlatformOrderingSettingsDto)
   ordering?: PlatformOrderingSettingsDto;
+
+  @ApiPropertyOptional({ type: PlatformDeliverySettingsDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PlatformDeliverySettingsDto)
+  delivery?: PlatformDeliverySettingsDto;
 
   @ApiPropertyOptional({ type: [PlatformSocialLinkDto] })
   @IsOptional()
