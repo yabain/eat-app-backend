@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { UserRole } from '../../common/enums/roles.enum';
 import { BalancesService } from './balances.service';
@@ -75,6 +75,10 @@ describe('BalancesService — retraits sécurisés', () => {
       {} as any, // notifications
       {} as any, // cronLease
       auditLogs as any,
+      {
+        getActiveDecaissementMethods: jest.fn().mockResolvedValue(['ORANGEMONEY', 'MTN']),
+        getPaymentLimits: jest.fn().mockResolvedValue({ encaissementMin: 100, encaissementMax: 500000, decaissementMin: 100, decaissementMax: 150000 }),
+      } as any, // platformSettings
     );
 
     jest.spyOn(service as any, 'balanceFor').mockResolvedValue(10_000);
@@ -603,5 +607,370 @@ describe('BalancesService — retraits sécurisés', () => {
 
     expect(result.lateSuccess).toBe(true);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('refuse le retrait si le moyen de décaissement est désactivé dans les paramètres', async () => {
+    (service as any).platformSettings.getActiveDecaissementMethods = jest.fn().mockResolvedValue(['ORANGEMONEY']);
+
+    await expect(
+      service.createWithdrawal(actor, { amount: 1000, phone: '670123456', idempotencyKey: 'withdraw-off' }),
+    ).rejects.toThrow('momentanément indisponible');
+
+    expect(withdrawalModel.create).not.toHaveBeenCalled();
+    expect(recordDebit).not.toHaveBeenCalled();
+    expect(callPayout).not.toHaveBeenCalled();
+  });
+
+  describe('bornes de décaissement (payment.limits)', () => {
+    const LIMITS = { encaissementMin: 100, encaissementMax: 500000, decaissementMin: 100, decaissementMax: 150000 };
+    const RANGE_MESSAGE = 'Le montant du retrait doit être compris entre 100 et 150000 XAF.';
+
+    function useLimits(overrides: Record<string, number>) {
+      const getLimits = jest.fn().mockResolvedValue({ ...LIMITS, ...overrides });
+      (service as any).platformSettings.getPaymentLimits = getLimits;
+      return getLimits;
+    }
+
+    it('refuse un montant inférieur au minimum : aucun débit, aucun retrait créé, pas d’appel provider', async () => {
+      useLimits({});
+
+      const error = await service
+        .createWithdrawal(actor, { amount: 99, phone: '670123456', idempotencyKey: 'withdraw-below' })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.message).toBe(RANGE_MESSAGE);
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('refuse un montant supérieur au maximum : aucun débit, aucun retrait créé', async () => {
+      useLimits({});
+      jest.spyOn(service as any, 'balanceFor').mockResolvedValue(1_000_000);
+
+      const error = await service
+        .createWithdrawal(actor, { amount: 150_001, phone: '670123456', idempotencyKey: 'withdraw-above' })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.message).toBe(RANGE_MESSAGE);
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('accepte les bornes incluses (min et max) et un montant intermédiaire', async () => {
+      useLimits({});
+      jest.spyOn(service as any, 'balanceFor').mockResolvedValue(1_000_000);
+
+      await service.createWithdrawal(actor, { amount: 100, phone: '670123456', idempotencyKey: 'withdraw-min' });
+      await service.createWithdrawal(actor, { amount: 150_000, phone: '670123456', idempotencyKey: 'withdraw-max' });
+      await service.createWithdrawal(actor, { amount: 1000, phone: '670123456', idempotencyKey: 'withdraw-mid' });
+
+      expect(withdrawalModel.create).toHaveBeenCalledTimes(3);
+      expect(callPayout).toHaveBeenCalledTimes(3);
+    });
+
+    it('applique les bornes configurées en base (lecture à chaque retrait)', async () => {
+      const getLimits = useLimits({ decaissementMin: 2000, decaissementMax: 5000 });
+
+      await expect(
+        service.createWithdrawal(actor, { amount: 1000, phone: '670123456', idempotencyKey: 'withdraw-cfg' }),
+      ).rejects.toThrow('Le montant du retrait doit être compris entre 2000 et 5000 XAF.');
+
+      expect(getLimits).toHaveBeenCalled();
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+    });
+
+    it('un rejeu avec la même clé renvoie le retrait existant même si son montant est hors bornes', async () => {
+      useLimits({ decaissementMin: 2000, decaissementMax: 5000 });
+      const existing = makeWithdrawal({ amount: 1000, status: 'pending', idempotencyKey: 'withdraw-replay-range' });
+      withdrawalModel.findOne.mockResolvedValueOnce(existing);
+
+      const result: any = await service.createWithdrawal(actor, {
+        amount: 1000,
+        phone: '670123456',
+        idempotencyKey: 'withdraw-replay-range',
+      });
+
+      expect(result.idempotentReplay).toBe(true);
+      expect(result.withdrawal).toBe(existing);
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('un doublon récent sans clé est rejoué même si son montant est hors bornes', async () => {
+      useLimits({ decaissementMin: 2000, decaissementMax: 5000 });
+      const recent = makeWithdrawal({ amount: 1000, status: 'pending' });
+      withdrawalModel.findOne.mockImplementation((filter: any) => {
+        if (filter?.idempotencyKey) return Promise.resolve(null);
+        return { sort: jest.fn().mockResolvedValue(recent) };
+      });
+
+      const result: any = await service.createWithdrawal(actor, { amount: 1000, phone: '670123456' });
+
+      expect(result.replayReason).toBe('recent_duplicate');
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('un retry de gateway_unavailable n’est pas soumis aux bornes (fonds déjà débités)', async () => {
+      const getLimits = useLimits({ decaissementMax: 500 });
+      (service as any).cronLease = { acquire: jest.fn().mockResolvedValue(true) };
+      const stale = makeWithdrawal({
+        status: 'gateway_unavailable',
+        providerStatus: 'gateway_unavailable',
+        gatewayUnavailableSince: new Date(Date.now() - 5 * 60 * 1000),
+        gatewayUnavailableAttempts: 1,
+        lastGatewayRetryAt: new Date(Date.now() - 5 * 60 * 1000),
+        nextGatewayRetryAt: null,
+      });
+      withdrawalModel.find.mockReturnValue({
+        sort: jest.fn().mockReturnValue({
+          limit: jest.fn().mockResolvedValue([stale]),
+        }),
+      });
+      withdrawalModel.findById.mockResolvedValue(stale);
+
+      await service.retryGatewayUnavailableWithdrawals();
+
+      expect(callPayout).toHaveBeenCalledWith(expect.objectContaining({ amount: 1000 }));
+      expect(getLimits).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('décaissement désactivé (toggle) vs rejeux et retries', () => {
+    it('rejoue un retrait existant avec la même clé même si le toggle est désactivé', async () => {
+      (service as any).platformSettings.getActiveDecaissementMethods = jest.fn().mockResolvedValue([]);
+      const existing = makeWithdrawal({ status: 'pending', idempotencyKey: 'withdraw-replay-off' });
+      withdrawalModel.findOne.mockResolvedValueOnce(existing);
+
+      const result: any = await service.createWithdrawal(actor, {
+        amount: 1000,
+        phone: '670123456',
+        idempotencyKey: 'withdraw-replay-off',
+      });
+
+      expect(result.idempotentReplay).toBe(true);
+      expect(result.replayReason).toBe('idempotent_replay');
+      expect(result.withdrawal).toBe(existing);
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('rejoue un doublon récent sans clé même si le toggle est désactivé', async () => {
+      (service as any).platformSettings.getActiveDecaissementMethods = jest.fn().mockResolvedValue([]);
+      const recent = makeWithdrawal({ status: 'pending' });
+      withdrawalModel.findOne.mockImplementation((filter: any) => {
+        if (filter?.idempotencyKey) return Promise.resolve(null);
+        return { sort: jest.fn().mockResolvedValue(recent) };
+      });
+
+      const result: any = await service.createWithdrawal(actor, { amount: 1000, phone: '670123456' });
+
+      expect(result.replayReason).toBe('recent_duplicate');
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+    });
+
+    it('refuse un NOUVEAU retrait quand le moyen est désactivé (aucun débit)', async () => {
+      (service as any).platformSettings.getActiveDecaissementMethods = jest.fn().mockResolvedValue([]);
+
+      await expect(
+        service.createWithdrawal(actor, { amount: 1000, phone: '670123456', idempotencyKey: 'withdraw-new-off' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(withdrawalModel.create).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+      expect(callPayout).not.toHaveBeenCalled();
+    });
+
+    it('un retry de gateway_unavailable s’exécute malgré le toggle désactivé', async () => {
+      const getActive = jest.fn().mockResolvedValue([]);
+      (service as any).platformSettings.getActiveDecaissementMethods = getActive;
+      (service as any).cronLease = { acquire: jest.fn().mockResolvedValue(true) };
+      const stale = makeWithdrawal({
+        status: 'gateway_unavailable',
+        providerStatus: 'gateway_unavailable',
+        gatewayUnavailableSince: new Date(Date.now() - 5 * 60 * 1000),
+        gatewayUnavailableAttempts: 1,
+        lastGatewayRetryAt: new Date(Date.now() - 5 * 60 * 1000),
+        nextGatewayRetryAt: null,
+      });
+      withdrawalModel.find.mockReturnValue({
+        sort: jest.fn().mockReturnValue({
+          limit: jest.fn().mockResolvedValue([stale]),
+        }),
+      });
+      withdrawalModel.findById.mockResolvedValue(stale);
+
+      await service.retryGatewayUnavailableWithdrawals();
+
+      expect(callPayout).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: String(stale._id), amount: 1000 }),
+      );
+      expect(transition).toHaveBeenCalledWith(
+        String(stale._id),
+        'pending',
+        undefined,
+        expect.anything(),
+        expect.objectContaining({ providerRef: 'PROV-1' }),
+      );
+      // Le retry ne consulte même pas le toggle : il ne doit pas bloquer.
+      expect(getActive).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('webhook DigiKuntz — le provider fait foi', () => {
+    const WEBHOOK_SECRET = 'test-webhook-secret';
+    let previousSecret: string | undefined;
+    let digikuntzProvider: {
+      getTransactionStatus: jest.Mock;
+      getTransactionStatusByRef: jest.Mock;
+      getPayoutStatus: jest.Mock;
+    };
+
+    beforeEach(() => {
+      previousSecret = process.env.DIGIKUNTZ_WEBHOOK_SECRET;
+      process.env.DIGIKUNTZ_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      digikuntzProvider = {
+        getTransactionStatus: jest.fn().mockResolvedValue(null),
+        getTransactionStatusByRef: jest.fn().mockResolvedValue(null),
+        getPayoutStatus: jest.fn().mockResolvedValue(null),
+      };
+      (service as any).digikuntzProvider = digikuntzProvider;
+      // Retrait local en attente, avec une référence provider locale.
+      withdrawalModel.findById.mockResolvedValue(
+        makeWithdrawal({
+          status: 'pending',
+          provider: 'digikuntz',
+          providerRef: 'LOCAL-REF',
+          transactionRef: 'TX-LOCAL',
+        }),
+      );
+    });
+
+    afterEach(() => {
+      if (previousSecret === undefined) delete process.env.DIGIKUNTZ_WEBHOOK_SECRET;
+      else process.env.DIGIKUNTZ_WEBHOOK_SECRET = previousSecret;
+    });
+
+    it('un payout_error forgé alors que le provider dit payout_success ne rembourse pas', async () => {
+      digikuntzProvider.getTransactionStatusByRef.mockResolvedValue({
+        id: 'LOCAL-REF',
+        status: 'payout_success',
+        data: { transactionRef: 'TX-LOCAL' },
+      });
+
+      await service.processDigikuntzWithdrawalWebhook(
+        String(new Types.ObjectId()),
+        { id: 'FORGED-ID', status: 'payout_error' },
+        WEBHOOK_SECRET,
+      );
+
+      // Aucun remboursement : pas de transition vers failed, pas de ligne withdrawal_refund.
+      expect(transition.mock.calls.some(([, status]: any[]) => status === 'failed')).toBe(false);
+      expect(
+        recordDebit.mock.calls.some(([payload]: any[]) => payload?.reason === 'withdrawal_refund'),
+      ).toBe(false);
+      // La transition suit le provider (paid), et le providerRef local est conservé.
+      expect(transition).toHaveBeenCalledWith(
+        expect.any(String),
+        'paid',
+        undefined,
+        undefined,
+        expect.objectContaining({ providerRef: 'LOCAL-REF', providerStatus: 'payout_success' }),
+      );
+    });
+
+    it('un payout_error confirmé par le provider déclenche la transition failed (remboursement)', async () => {
+      digikuntzProvider.getTransactionStatusByRef.mockResolvedValue({
+        id: 'LOCAL-REF',
+        status: 'payout_error',
+        data: { transactionRef: 'TX-LOCAL' },
+      });
+
+      await service.processDigikuntzWithdrawalWebhook(
+        String(new Types.ObjectId()),
+        { id: 'LOCAL-REF', status: 'payout_error' },
+        WEBHOOK_SECRET,
+      );
+
+      expect(transition).toHaveBeenCalledWith(
+        expect.any(String),
+        'failed',
+        undefined,
+        undefined,
+        expect.objectContaining({ providerRef: 'LOCAL-REF', providerStatus: 'payout_error' }),
+      );
+    });
+
+    it('ne modifie pas le providerRef local à partir du payload', async () => {
+      digikuntzProvider.getTransactionStatusByRef.mockResolvedValue({
+        id: 'LOCAL-REF',
+        status: 'payout_pending',
+        data: { transactionRef: 'TX-LOCAL' },
+      });
+
+      await service.processDigikuntzWithdrawalWebhook(
+        String(new Types.ObjectId()),
+        { id: 'FORGED-ID', status: 'payout_pending' },
+        WEBHOOK_SECRET,
+      );
+
+      const fields = transition.mock.calls[0][4];
+      expect(fields.providerRef).toBe('LOCAL-REF');
+      expect(fields.providerRef).not.toBe('FORGED-ID');
+    });
+
+    it('provider injoignable : aucune transition, réponse non engageante (applied: false)', async () => {
+      digikuntzProvider.getTransactionStatusByRef.mockRejectedValue(new Error('ECONNRESET'));
+      digikuntzProvider.getTransactionStatus.mockRejectedValue(new Error('ECONNRESET'));
+      digikuntzProvider.getPayoutStatus.mockRejectedValue(new Error('ECONNRESET'));
+
+      const result: any = await service.processDigikuntzWithdrawalWebhook(
+        String(new Types.ObjectId()),
+        { id: 'LOCAL-REF', status: 'payout_error' },
+        WEBHOOK_SECRET,
+      );
+
+      expect(result).toEqual({ accepted: true, applied: false, reason: 'provider_unverified' });
+      expect(transition).not.toHaveBeenCalled();
+      expect(recordDebit).not.toHaveBeenCalled();
+    });
+
+    it('provider qui ne répond pas de statut exploitable : aucune transition', async () => {
+      digikuntzProvider.getTransactionStatusByRef.mockResolvedValue({
+        id: 'LOCAL-REF',
+        status: 'unknown_status',
+        data: {},
+      });
+
+      const result: any = await service.processDigikuntzWithdrawalWebhook(
+        String(new Types.ObjectId()),
+        { id: 'LOCAL-REF', status: 'payout_error' },
+        WEBHOOK_SECRET,
+      );
+
+      expect(result.applied).toBe(false);
+      expect(transition).not.toHaveBeenCalled();
+    });
+
+    it('rejette un token webhook invalide avant tout accès aux données', async () => {
+      await expect(
+        service.processDigikuntzWithdrawalWebhook(
+          String(new Types.ObjectId()),
+          { id: 'LOCAL-REF', status: 'payout_error' },
+          'wrong-token',
+        ),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(withdrawalModel.findById).not.toHaveBeenCalled();
+      expect(digikuntzProvider.getTransactionStatusByRef).not.toHaveBeenCalled();
+      expect(transition).not.toHaveBeenCalled();
+    });
   });
 });

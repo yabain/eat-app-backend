@@ -5,6 +5,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypt
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 16;
 const TAG_LENGTH = 16;
+const DEV_FALLBACK_KEY = 'eat-app-default-key';
 
 @Injectable()
 export class CryptoService {
@@ -12,8 +13,31 @@ export class CryptoService {
   private readonly encryptionKey: Buffer;
 
   constructor(configService: ConfigService) {
-    const raw = configService.get<string>('ENCRYPTION_KEY') || configService.get<string>('JWT_SECRET') || 'eat-app-default-key';
+    const raw = this.resolveKeyMaterial(configService);
     this.encryptionKey = createHash('sha256').update(raw).digest();
+  }
+
+  /**
+   * En production, ENCRYPTION_KEY est obligatoire : aucun repli sur JWT_SECRET
+   * ni sur une constante (fail-closed). Hors production, les replis sont conservés
+   * pour le développement local, avec un avertissement explicite.
+   */
+  private resolveKeyMaterial(configService: ConfigService): string {
+    const encryptionKey = configService.get<string>('ENCRYPTION_KEY');
+    if (encryptionKey && encryptionKey.trim()) return encryptionKey;
+
+    if (configService.get<string>('NODE_ENV') === 'production') {
+      throw new Error('ENCRYPTION_KEY is required when NODE_ENV=production (no fallback key is allowed)');
+    }
+
+    const jwtSecret = configService.get<string>('JWT_SECRET');
+    if (jwtSecret) {
+      this.logger.warn('ENCRYPTION_KEY is not set: falling back to JWT_SECRET for encryption (development only).');
+      return jwtSecret;
+    }
+
+    this.logger.warn('ENCRYPTION_KEY and JWT_SECRET are not set: using the built-in development key (insecure).');
+    return DEV_FALLBACK_KEY;
   }
 
   /**

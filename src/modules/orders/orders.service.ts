@@ -11,6 +11,7 @@ import { PromoCode, PromoCodeDocument } from '../../database/schemas/promo-code.
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { Cart, CartDocument } from '../../database/schemas/cart.schema';
 import { Delivery, DeliveryDocument } from '../../database/schemas/delivery.schema';
+import { Restaurant, RestaurantDocument } from '../../database/schemas/restaurant.schema';
 import { PreviewOrderDto } from './dto/preview-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { CheckoutFromCartDto } from './dto/checkout-from-cart.dto';
@@ -19,6 +20,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { MenuInventoryService } from '../menu/menu-inventory.service';
 import { PlatformSettingsService } from '../platform-settings/platform-settings.service';
 import { PaymentsService } from '../payments/payments.service';
+import { orderPaymentAmount } from '../payments/utils/order-balance-distribution.util';
 import { OrderStatus } from '../../common/enums/order-status.enum';
 import { PaymentStatus } from '../../common/enums/payment-status.enum';
 import { buildPaginationMeta, normalizePagination } from '../../common/pagination/paginate';
@@ -33,6 +35,7 @@ import {
   canManuallyTransitionOrderStatus,
 } from '../../common/utils/order-status-transition.util';
 import { effectiveDeliveryFee } from '../../common/utils/delivery-tariff.util';
+import { assertRestaurantOrderable } from '../../common/utils/restaurant-orderable.util';
 
 @Injectable()
 export class OrdersService {
@@ -53,7 +56,15 @@ export class OrdersService {
     private platformSettings: PlatformSettingsService,
     private payments: PaymentsService,
     private auditLogs: AuditLogsService,
+    @InjectModel(Restaurant.name) private restaurantModel: Model<RestaurantDocument>,
   ) {}
+
+  /** Une commande doit contenir au moins un article (défense en profondeur). */
+  private assertItemsPresent(items: unknown[] | undefined | null) {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new BadRequestException('Au moins un article est requis');
+    }
+  }
 
   private async buildPreviewInputFromCart(userId: string, dto: CheckoutFromCartDto, session?: ClientSession): Promise<PreviewOrderDto> {
     const cart = await this.cartModel.findOne({ userId }).session(session || null);
@@ -76,13 +87,16 @@ export class OrdersService {
   }
 
   private async placeOrderWithinSession(userId: string, dto: PreviewOrderDto, session: ClientSession) {
+    this.assertItemsPresent(dto.items);
     // Garde : une commande delivery exige une adresse complète. La zone est
     // validée dans calculate(), mais on refuse ici une adresse absente AVANT
     // tout décrément de stock (les commandes on_site passent par createOnSite).
     if (!(dto.city && dto.district && dto.details)) {
       throw new BadRequestException('Adresse de livraison requise');
     }
+    await assertRestaurantOrderable(this.restaurantModel, String(dto.restaurantId), session);
     const result = await this.calculate(dto, session, userId);
+    await this.assertOrderAmountWithinLimits(result.pricingSnapshot);
 
     // Réservation atomique du stock : on décrémente chaque item dans la même
     // transaction que la création de la commande. Si un item n'a plus assez de
@@ -112,6 +126,22 @@ export class OrdersService {
       await this.consumePromoCode(result.promo, userId, order._id, session);
     }
     return order;
+  }
+
+  /**
+   * Bornes d'encaissement (PlatformSettings.payment.limits) appliquées au
+   * montant réellement facturé, soit la même valeur que `orderPaymentAmount`
+   * utilisée par le paiement. Appelé dans la transaction, AVANT le décrément
+   * de stock. La prévisualisation n'applique pas ce contrôle.
+   */
+  private async assertOrderAmountWithinLimits(pricingSnapshot: any) {
+    const amount = orderPaymentAmount({ pricingSnapshot });
+    const limits = await this.platformSettings.getPaymentLimits();
+    if (amount < limits.encaissementMin || amount > limits.encaissementMax) {
+      throw new BadRequestException(
+        `Le montant de la commande doit être compris entre ${limits.encaissementMin} et ${limits.encaissementMax} XAF.`,
+      );
+    }
   }
 
   /**
@@ -400,6 +430,7 @@ export class OrdersService {
   }
 
   private async calculate(dto: PreviewOrderDto, session?: ClientSession, userId?: string) {
+    this.assertItemsPresent(dto.items);
     const restaurantId = String((dto.restaurantId as any)?._id ?? dto.restaurantId);
     const items = await this.validateAndBuildItems(dto.items, restaurantId, session);
 
@@ -475,6 +506,8 @@ export class OrdersService {
   }
 
   async preview(userId: string, dto: PreviewOrderDto) {
+    this.assertItemsPresent(dto.items);
+    await assertRestaurantOrderable(this.restaurantModel, String(dto.restaurantId));
     return this.calculate(dto, undefined, userId);
   }
 
@@ -486,9 +519,7 @@ export class OrdersService {
    * comme indisponible (erreur structurée INSUFFICIENT_STOCK).
    */
   async calculateOnSite(dto: CreateOnSiteOrderDto, session?: ClientSession) {
-    if (!Array.isArray(dto.items) || dto.items.length === 0) {
-      throw new BadRequestException('Au moins un article est requis');
-    }
+    this.assertItemsPresent(dto.items);
     const restaurantId = String((dto.restaurantId as any)?._id ?? dto.restaurantId);
     const items = await this.validateAndBuildItems(dto.items, restaurantId, session, { onSiteOnly: true });
     const itemsSubtotal = items.reduce((sum, i) => sum + i.subtotal, 0);
@@ -529,6 +560,7 @@ export class OrdersService {
       restaurantId = String(actor.restaurantId);
     }
     if (!restaurantId) throw new BadRequestException('restaurantId is required');
+    await assertRestaurantOrderable(this.restaurantModel, restaurantId);
 
     // Mêmes heures de service que la livraison (assertOrderingOpen).
     await this.platformSettings.assertOrderingOpen();
@@ -537,6 +569,7 @@ export class OrdersService {
     try {
       session.startTransaction();
       const result = await this.calculateOnSite({ ...dto, restaurantId }, session);
+      await this.assertOrderAmountWithinLimits(result.pricingSnapshot);
       await this.reserveStockWithinSession(result.items, session);
       const [order] = await this.orderModel.create(
         [
@@ -585,6 +618,7 @@ export class OrdersService {
 
   async previewFromCart(userId: string, dto: CheckoutFromCartDto) {
     const previewInput = await this.buildPreviewInputFromCart(userId, dto);
+    await assertRestaurantOrderable(this.restaurantModel, String(previewInput.restaurantId));
     return this.calculate(previewInput, undefined, userId);
   }
 
@@ -841,8 +875,11 @@ export class OrdersService {
       throw new BadRequestException('La commande doit être payée avant de poursuivre sa préparation');
     }
 
-    // Transitions liées à la livraison : mettre à jour la Delivery également
-    if ([OrderStatus.ASSIGNED, OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED].includes(currentStatus)) {
+    // Transitions liées à la livraison : mettre à jour la Delivery également.
+    // DELIVERED n'est volontairement pas listé : la seule transition manuelle
+    // depuis DELIVERED est CLOSED (ADMIN), qui ne touche plus à la Delivery
+    // déjà terminale (cf. canManuallyTransitionOrderStatus).
+    if ([OrderStatus.ASSIGNED, OrderStatus.OUT_FOR_DELIVERY].includes(currentStatus)) {
       const delivery = await this.deliveryModel.findOne({
         orderId: order._id,
         status: { $in: ['assigned', 'picked_up', 'out_for_delivery'] },

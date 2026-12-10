@@ -1,7 +1,23 @@
+import { applyDecorators } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEmail, IsNumber, IsOptional, IsString, Matches, ValidateNested } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
 import { IsCmPhone, NormalizeOptionalCmPhone } from '../../../common/validators/cm-phone.validator';
+import { PAYMENT_LIMIT_BOUNDS } from '../../../database/schemas/platform-settings.schema';
 
 export class PlatformContactSettingsDto {
   @ApiPropertyOptional({ example: '691224472' })
@@ -96,6 +112,76 @@ export class PlatformDeliverySettingsDto {
   nightEndTime?: string;
 }
 
+export class PlatformPaymentMethodConfigDto {
+  @ApiProperty({ enum: ['ORANGEMONEY', 'MTN'], example: 'ORANGEMONEY' })
+  @IsIn(['ORANGEMONEY', 'MTN'])
+  method: 'ORANGEMONEY' | 'MTN';
+
+  @ApiPropertyOptional({ example: true, description: 'Actif pour les encaissements (paiements clients)' })
+  @IsOptional()
+  @IsBoolean()
+  activeEncaissement?: boolean;
+
+  @ApiPropertyOptional({ example: true, description: 'Actif pour les décaissements (retraits)' })
+  @IsOptional()
+  @IsBoolean()
+  activeDecaissement?: boolean;
+
+  @ApiPropertyOptional({ example: 0 })
+  @IsOptional()
+  @IsNumber()
+  order?: number;
+}
+
+/**
+ * Montant limite (XAF) : entier compris entre PAYMENT_LIMIT_BOUNDS.min et max.
+ * `ValidateIf` (et non `IsOptional`) : une valeur `null` explicite est rejetée.
+ * Le contrôle min <= max est fait dans le service (il dépend des valeurs stockées).
+ */
+function PaymentLimitAmount(field: string, example: number, description: string) {
+  return applyDecorators(
+    ApiPropertyOptional({
+      example,
+      minimum: PAYMENT_LIMIT_BOUNDS.min,
+      maximum: PAYMENT_LIMIT_BOUNDS.max,
+      description,
+    }),
+    ValidateIf((_obj, value) => value !== undefined),
+    IsInt({ message: `${field} doit être un nombre entier` }),
+    Min(PAYMENT_LIMIT_BOUNDS.min, { message: `${field} doit être supérieur ou égal à ${PAYMENT_LIMIT_BOUNDS.min}` }),
+    Max(PAYMENT_LIMIT_BOUNDS.max, { message: `${field} doit être inférieur ou égal à ${PAYMENT_LIMIT_BOUNDS.max}` }),
+  );
+}
+
+export class PlatformPaymentLimitsDto {
+  @PaymentLimitAmount('encaissementMin', 100, 'Montant minimum d’un encaissement (paiement client), en XAF.')
+  encaissementMin?: number;
+
+  @PaymentLimitAmount('encaissementMax', 500000, 'Montant maximum d’un encaissement (paiement client), en XAF.')
+  encaissementMax?: number;
+
+  @PaymentLimitAmount('decaissementMin', 100, 'Montant minimum d’un décaissement (retrait), en XAF.')
+  decaissementMin?: number;
+
+  @PaymentLimitAmount('decaissementMax', 150000, 'Montant maximum d’un décaissement (retrait), en XAF.')
+  decaissementMax?: number;
+}
+
+export class PlatformPaymentSettingsDto {
+  @ApiPropertyOptional({ type: [PlatformPaymentMethodConfigDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PlatformPaymentMethodConfigDto)
+  methods?: PlatformPaymentMethodConfigDto[];
+
+  @ApiPropertyOptional({ type: PlatformPaymentLimitsDto, description: 'Montants min/max par sens (XAF). Champs partiels acceptés.' })
+  @ValidateIf((_obj, value) => value !== undefined)
+  @ValidateNested()
+  @Type(() => PlatformPaymentLimitsDto)
+  limits?: PlatformPaymentLimitsDto;
+}
+
 export class UpdatePlatformSettingsDto {
   @ApiPropertyOptional({ type: PlatformContactSettingsDto })
   @IsOptional()
@@ -114,6 +200,12 @@ export class UpdatePlatformSettingsDto {
   @ValidateNested()
   @Type(() => PlatformDeliverySettingsDto)
   delivery?: PlatformDeliverySettingsDto;
+
+  @ApiPropertyOptional({ type: PlatformPaymentSettingsDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PlatformPaymentSettingsDto)
+  payment?: PlatformPaymentSettingsDto;
 
   @ApiPropertyOptional({ type: [PlatformSocialLinkDto] })
   @IsOptional()

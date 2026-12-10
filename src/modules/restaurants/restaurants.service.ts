@@ -7,6 +7,7 @@ import { User, UserDocument } from '../../database/schemas/user.schema';
 import { buildPaginationMeta, normalizePagination } from '../../common/pagination/paginate';
 import { buildContainsRegex } from '../../common/utils/search.util';
 import { deleteLocalUpload, deleteReplacedLocalUpload } from '../../common/utils/local-upload.util';
+import { RESTAURANT_PUBLIC_SELECT, restaurantPublicAggregateProjection } from './restaurant-public.projection';
 import { AssignManagerDto } from './dto/assign-manager.dto';
 import { CreateRestaurantDto } from './dto/create-restaurant.dto';
 import { UpdateRestaurantMediaDto } from './dto/update-restaurant-media.dto';
@@ -129,7 +130,8 @@ export class RestaurantsService {
           },
         },
         { $addFields: { hasAvailableItems: { $gt: [{ $size: '$availableMenuItems' }, 0] } } },
-        { $project: { displayOrder: 0, availableMenuItems: 0 } },
+        // Liste blanche : pas d'autoWithdrawal, de managerId ni d'autres champs internes.
+        { $project: restaurantPublicAggregateProjection({ hasAvailableItems: 1 }) },
       ]),
       this.model.countDocuments(filter),
     ]);
@@ -141,7 +143,9 @@ export class RestaurantsService {
   }
 
   async findOne(id: string) {
-    const restaurant = await this.populateManager(this.model.findOne({ _id: id, status: 'active' }));
+    const restaurant = await this.model
+      .findOne({ _id: id, status: 'active' })
+      .select(RESTAURANT_PUBLIC_SELECT);
     if (!restaurant) throw new NotFoundException('Restaurant not found');
     return restaurant;
   }
@@ -153,7 +157,9 @@ export class RestaurantsService {
   }
 
   async findBySlug(slug: string) {
-    const restaurant = await this.populateManager(this.model.findOne({ slug, status: 'active' }));
+    const restaurant = await this.model
+      .findOne({ slug, status: 'active' })
+      .select(RESTAURANT_PUBLIC_SELECT);
     if (!restaurant) throw new NotFoundException('Restaurant not found');
     return restaurant;
   }
@@ -208,11 +214,10 @@ export class RestaurantsService {
   }
 
   async update(id: string, dto: UpdateRestaurantDto, actor?: any) {
+    // Aucun fichier n'est supprimé sur les chemins d'erreur : les chemins de média
+    // du DTO sont fournis par le client et ne prouvent pas une appartenance.
     const existing = await this.model.findById(id);
-    if (!existing) {
-      await this.deleteNewMedia(dto);
-      throw new NotFoundException('Restaurant not found');
-    }
+    if (!existing) throw new NotFoundException('Restaurant not found');
     if (actor?.role === UserRole.MANAGER) {
       if (actor.restaurantId?.toString() !== id) throw new ForbiddenException('You can only edit your own restaurant');
       delete dto.managerId;
@@ -419,12 +424,10 @@ export class RestaurantsService {
     const existing = await this.model.findById(id);
     const updatePayload: any = { ...dto };
     if (dto.bannerImage && !dto.coverImage) updatePayload.coverImage = dto.bannerImage;
-    if (!existing) {
-      await this.deleteNewMedia(updatePayload);
-      throw new NotFoundException('Restaurant not found');
-    }
+    // Aucun fichier n'est supprimé sur les chemins d'erreur (404 / 403) : un manager
+    // pourrait sinon faire supprimer le logo d'un autre restaurant en fournissant son chemin.
+    if (!existing) throw new NotFoundException('Restaurant not found');
     if (actor?.role === UserRole.MANAGER && String(actor.restaurantId || '') !== id) {
-      await this.deleteNewMedia(updatePayload);
       throw new ForbiddenException('You can only edit media from your restaurant');
     }
     const item = await this.model.findByIdAndUpdate(id, updatePayload, { new: true });
@@ -445,19 +448,12 @@ export class RestaurantsService {
     return item;
   }
 
+  /** Supprime uniquement les anciens fichiers du restaurant (déjà contrôlé) après mise à jour réussie. */
   private async deleteReplacedMedia(previous: RestaurantDocument, next: { logo?: string; bannerImage?: string; coverImage?: string }) {
     await Promise.all([
       next.logo !== undefined ? deleteReplacedLocalUpload(previous.logo, next.logo) : Promise.resolve(),
       next.bannerImage !== undefined ? deleteReplacedLocalUpload(previous.bannerImage, next.bannerImage) : Promise.resolve(),
       next.coverImage !== undefined ? deleteReplacedLocalUpload(previous.coverImage, next.coverImage) : Promise.resolve(),
-    ]);
-  }
-
-  private async deleteNewMedia(media: { logo?: string; bannerImage?: string; coverImage?: string }) {
-    await Promise.all([
-      deleteLocalUpload(media.logo),
-      deleteLocalUpload(media.bannerImage),
-      deleteLocalUpload(media.coverImage),
     ]);
   }
 }

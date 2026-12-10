@@ -19,6 +19,7 @@ import {
   DigikuntzProvider,
 } from '../payments/providers/digikuntz.provider';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PlatformSettingsService } from '../platform-settings/platform-settings.service';
 import { AdminBalanceOperationDto } from './dto/admin-balance-operation.dto';
 import { CreateWithdrawalDto } from './dto/create-withdrawal.dto';
 import { UpdateWithdrawalStatusDto } from './dto/update-withdrawal-status.dto';
@@ -51,6 +52,7 @@ export class BalancesService {
     private readonly notifications: NotificationsService,
     private readonly cronLease: CronLeaseService,
     private readonly auditLogs: AuditLogsService,
+    private readonly platformSettings: PlatformSettingsService,
   ) {}
 
   private oid(id: string | Types.ObjectId) { return new Types.ObjectId(String(id)); }
@@ -946,7 +948,6 @@ export class BalancesService {
     if (!accountBankCode) {
       throw new BadRequestException('Unsupported MTN Mobile Money or Orange Money number');
     }
-
     const actorId = this.oid(actor.sub);
     // Sans clé client, une clé déterministe par minute protège aussi les
     // double-clics concurrents (l'index unique tranche, pas un read-then-act).
@@ -997,12 +998,35 @@ export class BalancesService {
       }
     }
 
-    // 3) Précheck rapide hors transaction (le re-check transactionnel reste
+    // 3) Décaissement désactivé dans les paramètres plateforme : bloque
+    //    UNIQUEMENT la création d'un NOUVEAU retrait. Les rejeux (étapes 1 et 2)
+    //    renvoient un retrait existant sans nouveau débit, quel que soit l'état
+    //    du toggle. Les retries d'un retrait déjà débité (executeWithdrawal,
+    //    retryGatewayUnavailableWithdrawals) ne sont volontairement PAS
+    //    soumis au toggle : les fonds sont déjà débités, le bloquer les
+    //    laisserait bloqués.
+    const activeDecaissementMethods = await this.platformSettings.getActiveDecaissementMethods();
+    if (!activeDecaissementMethods.includes(accountBankCode)) {
+      throw new BadRequestException('Ce moyen de retrait est momentanément indisponible.');
+    }
+
+    // 3 bis) Bornes de décaissement (PlatformSettings.payment.limits). Même
+    //    règle que le toggle : ne s'applique qu'à la création d'un NOUVEAU
+    //    retrait (les rejeux ont déjà renvoyé). Le seuil automatique
+    //    MIN_WITHDRAWAL_AMOUNT_XAF (cron restaurant) reste un filtre supplémentaire.
+    const limits = await this.platformSettings.getPaymentLimits();
+    if (amount < limits.decaissementMin || amount > limits.decaissementMax) {
+      throw new BadRequestException(
+        `Le montant du retrait doit être compris entre ${limits.decaissementMin} et ${limits.decaissementMax} XAF.`,
+      );
+    }
+
+    // 4) Précheck rapide hors transaction (le re-check transactionnel reste
     //    la référence).
     const preAvailable = await this.balanceFor(scope);
     if (amount > preAvailable) throw new BadRequestException('Insufficient balance');
 
-    // 4) Persister le retrait ET débiter le solde AVANT l'appel provider.
+    // 5) Persister le retrait ET débiter le solde AVANT l'appel provider.
     //    Un payout accepté ne peut donc plus exister sans trace locale.
     const withdrawalId = new Types.ObjectId();
     const now = new Date();
@@ -1074,7 +1098,7 @@ export class BalancesService {
       await session.endSession();
     }
 
-    // 5) Appel provider APRÈS le commit. La clé d'idempotence provider est
+    // 6) Appel provider APRÈS le commit. La clé d'idempotence provider est
     //    l'ID du retrait : un retry ne peut pas créer un second payout.
     const requester = await this.userModel.findById(actorId);
     const outcome = await this.callDigikuntzPayoutOutcome({
@@ -1317,6 +1341,9 @@ export class BalancesService {
   async runRestaurantAutoWithdrawals() {
     if (!(await this.cronLease.acquire('balances.restaurantAutoWithdrawals', 10 * 60 * 1000))) return;
 
+    // Seuil automatique : on n'initie un retrait que si le solde le dépasse.
+    // Ce seuil s'ajoute au minimum de décaissement configuré en base
+    // (payment.limits.decaissementMin), contrôlé par createWithdrawal.
     const minAmount = Math.max(0, Number(process.env.MIN_WITHDRAWAL_AMOUNT_XAF || 1000));
     const dayKey = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Douala',
@@ -1477,6 +1504,9 @@ export class BalancesService {
    * `gateway_unavailable`). La création initiale persiste le retrait et le
    * débit AVANT d'appeler DigiKuntz ; cette méthode réutilise le même ID
    * comme clé d'idempotence provider.
+   *
+   * Ne vérifie PAS le toggle de décaissement : le retrait est déjà débité.
+   * Le bloquer laisserait les fonds retenus sans issue.
    */
   private async executeWithdrawal(withdrawalId: Types.ObjectId, actor: any) {
     const withdrawal = await this.withdrawalModel.findById(withdrawalId);
@@ -1896,24 +1926,54 @@ export class BalancesService {
     return result;
   }
 
+  /**
+   * Webhook DigiKuntz. Le payload n'est qu'un déclencheur : il n'est JAMAIS
+   * source de vérité. Avant toute transition, l'état est relu côté provider à
+   * partir de la référence LOCALE du retrait (providerRef / transactionRef).
+   * La transition est dérivée uniquement de la réponse provider.
+   *
+   * Si le provider est injoignable ou ne confirme pas un statut exploitable,
+   * rien n'est modifié (ni remboursement) et on renvoie `applied: false` : le
+   * cron de synchronisation réconciliera plus tard.
+   */
   async processDigikuntzWithdrawalWebhook(withdrawalId: string, payload: any, providedToken?: string) {
     this.assertWithdrawalWebhookAuthenticated(providedToken);
 
-    const providerStatus = payload?.status || payload?.data?.status;
-    if (!providerStatus) throw new BadRequestException('Missing provider status');
+    const payloadStatus = payload?.status || payload?.data?.status;
+    if (!payloadStatus) throw new BadRequestException('Missing provider status');
+    if (!this.localStatusForProviderStatus(payloadStatus)) {
+      throw new BadRequestException(`Unsupported payout status: ${payloadStatus}`);
+    }
 
-    const nextStatus = this.localStatusForProviderStatus(providerStatus);
-    if (!nextStatus) throw new BadRequestException(`Unsupported payout status: ${providerStatus}`);
+    if (!Types.ObjectId.isValid(withdrawalId)) throw new NotFoundException('Withdrawal request not found');
+    const withdrawal = await this.withdrawalModel.findById(withdrawalId);
+    if (!withdrawal) throw new NotFoundException('Withdrawal request not found');
+
+    const remote = await this.fetchProviderWithdrawalStatus(withdrawal);
+    const nextStatus = this.localStatusForProviderStatus(remote?.status);
+    if (!remote || !nextStatus) {
+      this.logger.warn(
+        `DigiKuntz withdrawal webhook for ${String(withdrawal._id)} not confirmed by provider — no state change, deferred to cron`,
+      );
+      return { accepted: true, applied: false, reason: 'provider_unverified' };
+    }
+    if (String(remote.status) !== String(payloadStatus)) {
+      this.logger.warn(
+        `DigiKuntz withdrawal webhook for ${String(withdrawal._id)} disagrees with provider (payload=${payloadStatus}, provider=${remote.status}) — provider status used`,
+      );
+    }
+
+    // providerRef local conservé : jamais écrasé par la valeur du payload.
     return this.transitionWithdrawalStatus(
-      withdrawalId,
+      String(withdrawal._id),
       nextStatus,
       undefined,
       undefined,
       {
-        providerRef: payload?.id,
-        transactionRef: payload?.data?.transactionRef,
-        providerStatus,
-        providerPayload: payload,
+        providerRef: withdrawal.providerRef || remote.id,
+        transactionRef: remote.data?.transactionRef || withdrawal.transactionRef,
+        providerStatus: remote.status,
+        providerPayload: remote,
       },
     );
   }
@@ -1997,6 +2057,7 @@ export class BalancesService {
    *   injoignable.
    *
    * Idempotent grâce au verrou `isRetryingGatewayWithdrawals`.
+   * Hors toggle de décaissement (voir `executeWithdrawal`).
    */
   private async fetchProviderWithdrawalStatus(withdrawal: WithdrawalRequestDocument) {
     try {

@@ -34,6 +34,31 @@ import {
   withdrawalReconciliationAdminWhatsappTemplate,
 } from '../../common/whatsapp/templates';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { NotificationChannel, NotificationDeliveryStatus } from '../../database/schemas/notification-delivery.schema';
+import { NotificationDeliveryLogService } from './notification-delivery-log.service';
+import {
+  SMTP_NOT_CONFIGURED_MESSAGE,
+  maskPersonalData,
+  maskRecipient,
+  resolveRetryDelayMinutes,
+  sanitizeErrorMessage,
+} from './notification-delivery.util';
+
+/**
+ * Libellés dont le contenu contient un lien à usage unique (réinitialisation
+ * de mot de passe). Le contenu n'est jamais conservé en base et ces messages
+ * ne sont pas relancés : un lien relancé plus tard serait périmé ou sensible.
+ */
+const UNSTORED_CONTENT_LABELS = new Set<string>(['reset_password']);
+
+type DeliveryAttempt = {
+  label: string;
+  channel: NotificationChannel;
+  recipient: string;
+  subject?: string;
+  content: string;
+  send: () => Promise<void>;
+};
 
 @Injectable()
 export class NotificationsService {
@@ -42,14 +67,15 @@ export class NotificationsService {
   constructor(
     private readonly configService: ConfigService,
     private readonly whatsappService: WhatsappService,
+    private readonly deliveryLog: NotificationDeliveryLogService,
   ) {}
 
   sendAccountCreated(email: string | undefined, phone: string | undefined, input: { firstName?: string; loginUrl?: string }) {
     const template = accountCreatedTemplate(input);
     const whatsappText = accountCreatedWhatsappTemplate(input);
     this.dispatch('account_created', () => Promise.all([
-      this.sendTemplate(email, template),
-      this.sendWhatsapp(phone, whatsappText),
+      this.notifyEmail('account_created', email, template),
+      this.notifyWhatsapp('account_created', phone, whatsappText),
     ]));
   }
 
@@ -57,8 +83,8 @@ export class NotificationsService {
     const template = resetPasswordTemplate(input);
     const whatsappText = resetPasswordWhatsappTemplate(input);
     this.dispatch('reset_password', () => Promise.all([
-      this.sendTemplate(email, template),
-      this.sendWhatsapp(phone, whatsappText),
+      this.notifyEmail('reset_password', email, template),
+      this.notifyWhatsapp('reset_password', phone, whatsappText),
     ]));
   }
 
@@ -66,8 +92,8 @@ export class NotificationsService {
     const template = passwordChangedTemplate(input);
     const whatsappText = passwordChangedWhatsappTemplate(input);
     this.dispatch('password_changed', () => Promise.all([
-      this.sendTemplate(email, template),
-      this.sendWhatsapp(phone, whatsappText),
+      this.notifyEmail('password_changed', email, template),
+      this.notifyWhatsapp('password_changed', phone, whatsappText),
     ]));
   }
 
@@ -77,10 +103,10 @@ export class NotificationsService {
       orderUrl: this.buildOrderUrl(orderNumber),
     };
     this.dispatch(`order_confirmed:${orderNumber}`, () => Promise.all([
-      this.sendTemplate(email, orderConfirmedTemplate(input)),
-      this.sendWhatsapp(phone, orderConfirmedWhatsappTemplate(input)),
+      this.notifyEmail('order_confirmed', email, orderConfirmedTemplate(input)),
+      this.notifyWhatsapp('order_confirmed', phone, orderConfirmedWhatsappTemplate(input)),
     ]));
-    this.logger.log(`Notify confirmed order ${orderNumber} to ${email} / ${phone}`);
+    this.logger.log(`Notify confirmed order ${orderNumber} to ${maskRecipient(email)} / ${maskRecipient(phone)}`);
   }
 
   async sendRestaurantOrderConfirmed(recipients: Array<string | { email?: string; phone?: string }>, order: any) {
@@ -102,11 +128,11 @@ export class NotificationsService {
 
     this.dispatch(`restaurant_order_confirmed:${order.orderNumber}`, () => Promise.all(
       contacts.flatMap((contact) => [
-        this.sendTemplate(contact.email, template),
-        this.sendWhatsapp(contact.phone, whatsappText),
+        this.notifyEmail('restaurant_order_confirmed', contact.email, template),
+        this.notifyWhatsapp('restaurant_order_confirmed', contact.phone, whatsappText),
       ]),
     ));
-    this.logger.log(`Notify restaurant staff order ${order.orderNumber} to ${contacts.map((c) => c.email || c.phone).join(', ')}`);
+    this.logger.log(`Notify restaurant staff order ${order.orderNumber} to ${contacts.map((c) => maskRecipient(c.email || c.phone)).join(', ')}`);
   }
 
   async sendDeliveryAssigned(email: string | undefined, phone: string | undefined, order: any) {
@@ -121,10 +147,10 @@ export class NotificationsService {
       orderUrl: this.buildDriverUrl(),
     };
     this.dispatch(`delivery_assigned:${order.orderNumber}`, () => Promise.all([
-      this.sendTemplate(email, deliveryAssignedTemplate(input)),
-      this.sendWhatsapp(phone, deliveryAssignedWhatsappTemplate(input)),
+      this.notifyEmail('delivery_assigned', email, deliveryAssignedTemplate(input)),
+      this.notifyWhatsapp('delivery_assigned', phone, deliveryAssignedWhatsappTemplate(input)),
     ]));
-    this.logger.log(`Notify delivery assignment ${order.orderNumber} to ${email || phone}`);
+    this.logger.log(`Notify delivery assignment ${order.orderNumber} to ${maskRecipient(email || phone)}`);
   }
 
   sendRestaurantPreparationReminder(
@@ -138,7 +164,7 @@ export class NotificationsService {
       orderUrl: this.buildOpsOrderUrl(order.orderId),
     });
     this.dispatch(`restaurant_preparation_reminder:${order.orderNumber}`, () => Promise.all(
-      contacts.map((contact) => this.sendWhatsapp(contact.phone, message)),
+      contacts.map((contact) => this.notifyWhatsapp('restaurant_preparation_reminder', contact.phone, message)),
     ));
   }
 
@@ -152,7 +178,8 @@ export class NotificationsService {
       elapsedMinutes?: number;
     },
   ) {
-    this.dispatch(`delivery_start_reminder:${input.orderNumber}`, () => this.sendWhatsapp(
+    this.dispatch(`delivery_start_reminder:${input.orderNumber}`, () => this.notifyWhatsapp(
+      'delivery_start_reminder',
       phone,
       deliveryStartReminderWhatsappTemplate({
         ...input,
@@ -162,7 +189,8 @@ export class NotificationsService {
   }
 
   sendDeliveryStartedWhatsapp(phone: string | undefined, orderNumber: string) {
-    this.dispatch(`delivery_started:${orderNumber}`, () => this.sendWhatsapp(
+    this.dispatch(`delivery_started:${orderNumber}`, () => this.notifyWhatsapp(
+      'delivery_started',
       phone,
       deliveryStartedWhatsappTemplate({
         orderNumber,
@@ -178,10 +206,10 @@ export class NotificationsService {
       orderUrl: this.buildOrderUrl(orderNumber),
     };
     this.dispatch(`order_status_changed:${orderNumber}`, () => Promise.all([
-      this.sendTemplate(email, orderStatusChangedTemplate(input)),
-      this.sendWhatsapp(phone, orderStatusChangedWhatsappTemplate(input)),
+      this.notifyEmail('order_status_changed', email, orderStatusChangedTemplate(input)),
+      this.notifyWhatsapp('order_status_changed', phone, orderStatusChangedWhatsappTemplate(input)),
     ]));
-    this.logger.log(`Notify order ${orderNumber} status ${status} to ${email} / ${phone}`);
+    this.logger.log(`Notify order ${orderNumber} status ${status} to ${maskRecipient(email)} / ${maskRecipient(phone)}`);
   }
 
   async sendDelivered(email: string, phone: string, orderNumber: string) {
@@ -190,10 +218,10 @@ export class NotificationsService {
       orderUrl: this.buildOrderUrl(orderNumber),
     };
     this.dispatch(`order_delivered:${orderNumber}`, () => Promise.all([
-      this.sendTemplate(email, orderDeliveredTemplate(input)),
-      this.sendWhatsapp(phone, orderDeliveredWhatsappTemplate(input)),
+      this.notifyEmail('order_delivered', email, orderDeliveredTemplate(input)),
+      this.notifyWhatsapp('order_delivered', phone, orderDeliveredWhatsappTemplate(input)),
     ]));
-    this.logger.log(`Notify delivered order ${orderNumber} to ${email} / ${phone}`);
+    this.logger.log(`Notify delivered order ${orderNumber} to ${maskRecipient(email)} / ${maskRecipient(phone)}`);
   }
 
   async sendWithdrawalFailed(
@@ -211,8 +239,8 @@ export class NotificationsService {
     const template = withdrawalFailedUserTemplate(renderInput);
     const whatsappText = withdrawalFailedUserWhatsappTemplate(renderInput);
     this.dispatch(`withdrawal_failed_user:${input.withdrawalId || input.phone || ''}`, () => Promise.all([
-      this.sendTemplate(recipient.email, template),
-      this.sendWhatsapp(recipient.phone, whatsappText),
+      this.notifyEmail('withdrawal_failed_user', recipient.email, template),
+      this.notifyWhatsapp('withdrawal_failed_user', recipient.phone, whatsappText),
     ]));
   }
 
@@ -236,8 +264,8 @@ export class NotificationsService {
     const whatsappText = withdrawalFailedAdminWhatsappTemplate(input);
     this.dispatch(`withdrawal_failed_admin:${input.withdrawalId || ''}`, () => Promise.all(
       contacts.flatMap((contact) => [
-        this.sendTemplate(contact.email, template),
-        this.sendWhatsapp(contact.phone, whatsappText),
+        this.notifyEmail('withdrawal_failed_admin', contact.email, template),
+        this.notifyWhatsapp('withdrawal_failed_admin', contact.phone, whatsappText),
       ]),
     ));
     this.logger.log(
@@ -272,8 +300,8 @@ export class NotificationsService {
       `withdrawal_reconciliation_admin:${input.withdrawalId || ''}:${input.providerStatus || ''}`,
       () => Promise.all(
       contacts.flatMap((contact) => [
-        this.sendTemplate(contact.email, template),
-        this.sendWhatsapp(contact.phone, whatsappText),
+        this.notifyEmail('withdrawal_reconciliation_admin', contact.email, template),
+        this.notifyWhatsapp('withdrawal_reconciliation_admin', contact.phone, whatsappText),
       ]),
     ));
     this.logger.warn(
@@ -296,9 +324,9 @@ export class NotificationsService {
       };
       const template = menuItemAvailableTemplate(renderInput);
       const whatsappText = menuItemAvailableWhatsappTemplate(renderInput);
-      this.dispatch(`menu_item_available:${input.menuItemId}:${recipient.email || recipient.phone}`, () => Promise.all([
-        this.sendTemplate(recipient.email, template),
-        this.sendWhatsapp(recipient.phone, whatsappText),
+      this.dispatch(`menu_item_available:${input.menuItemId}:${maskRecipient(recipient.email || recipient.phone)}`, () => Promise.all([
+        this.notifyEmail('menu_item_available', recipient.email, template),
+        this.notifyWhatsapp('menu_item_available', recipient.phone, whatsappText),
       ]));
     }
     this.logger.log(
@@ -306,6 +334,10 @@ export class NotificationsService {
     );
   }
 
+  /**
+   * Envoi direct d'un email HTML (annonces). Volontairement hors journal et
+   * hors relance automatique : l'module annonces gère ses propres livraisons.
+   */
   async sendRawHtml(
     email: string | undefined,
     subject: string,
@@ -313,6 +345,30 @@ export class NotificationsService {
     attachment?: { path: string; filename?: string; contentType?: string },
   ) {
     await this.sendTemplate(email, { subject, html }, true, attachment);
+  }
+
+  /**
+   * Relance d'un email déjà journalisé (contenu stocké). Lève une erreur en cas d'échec.
+   */
+  async deliverEmail(email: string, template: MailTemplate): Promise<void> {
+    const mailer = this.createTransporter();
+    if (!mailer) throw new Error(SMTP_NOT_CONFIGURED_MESSAGE);
+    await mailer.transporter.sendMail({
+      from: mailer.from,
+      to: email,
+      subject: template.subject,
+      html: template.html,
+    });
+  }
+
+  /** Relance d'un WhatsApp déjà journalisé. Lève une erreur en cas d'échec. */
+  async deliverWhatsapp(phone: string, message: string): Promise<void> {
+    await this.whatsappService.sendText(phone, message);
+  }
+
+  /** Message d'erreur sûr (sans secrets ni données personnelles), pour la base et les logs. */
+  describeFailure(error: unknown): string {
+    return sanitizeErrorMessage(error, [this.configService.get<string>('SMTP_PASS')]);
   }
 
   private buildOrderUrl(orderNumber: string) {
@@ -366,6 +422,7 @@ export class NotificationsService {
     };
   }
 
+  /** Chemin historique (annonces via sendRawHtml) : non journalisé. */
   private async sendTemplate(
     email: string | undefined,
     template: MailTemplate,
@@ -375,8 +432,8 @@ export class NotificationsService {
     if (!email) return;
     const mailer = this.createTransporter();
     if (!mailer) {
-      this.logger.warn(`SMTP is not configured; skipped email "${template.subject}" to ${email}`);
-      if (throwOnFailure) throw new Error('SMTP is not configured');
+      this.logger.warn(`SMTP is not configured; skipped email "${template.subject}" to ${maskRecipient(email)}`);
+      if (throwOnFailure) throw new Error(SMTP_NOT_CONFIGURED_MESSAGE);
       return;
     }
 
@@ -395,25 +452,83 @@ export class NotificationsService {
           : undefined,
       });
     } catch (error) {
-      this.logger.warn(`Unable to send email "${template.subject}" to ${email}: ${error?.message || error}`);
+      this.logger.warn(`Unable to send email "${template.subject}" to ${maskRecipient(email)}: ${this.describeFailure(error)}`);
       if (throwOnFailure) throw error;
     }
   }
 
-  private async sendWhatsapp(phone: string | undefined, message: string) {
+  private async notifyEmail(label: string, email: string | undefined, template: MailTemplate) {
+    if (!email) return;
+    await this.deliverAndRecord({
+      label,
+      channel: NotificationChannel.EMAIL,
+      recipient: email,
+      subject: template.subject,
+      content: template.html,
+      send: () => this.deliverEmail(email, template),
+    });
+  }
+
+  private async notifyWhatsapp(label: string, phone: string | undefined, message: string) {
     if (!phone) return;
+    await this.deliverAndRecord({
+      label,
+      channel: NotificationChannel.WHATSAPP,
+      recipient: phone,
+      content: message,
+      send: () => this.deliverWhatsapp(phone, message),
+    });
+  }
+
+  /**
+   * Exécute une tentative d'envoi puis la journalise (une ligne par canal et
+   * par destinataire). Ne lève jamais d'exception : l'envoi n'est jamais
+   * retardé ni interrompu par le journal.
+   */
+  private async deliverAndRecord(attempt: DeliveryAttempt): Promise<void> {
+    const retriable = !UNSTORED_CONTENT_LABELS.has(attempt.label);
+    const base = {
+      channel: attempt.channel,
+      label: attempt.label,
+      recipient: attempt.recipient,
+      subject: attempt.subject,
+      content: retriable ? attempt.content : '',
+      attempts: 1,
+    };
+
     try {
-      await this.whatsappService.sendText(phone, message);
-    } catch (error: any) {
-      this.logger.warn(`Unable to send WhatsApp notification to ${phone}: ${error?.message || error}`);
+      await attempt.send();
+    } catch (error) {
+      const lastError = this.describeFailure(error);
+      this.logger.warn(
+        `Notification "${attempt.label}" via ${attempt.channel} to ${maskRecipient(attempt.recipient)} failed: ${lastError}`,
+      );
+      await this.deliveryLog.record({
+        ...base,
+        status: retriable ? NotificationDeliveryStatus.RETRY_SCHEDULED : NotificationDeliveryStatus.FAILED,
+        lastError,
+        nextAttemptAt: retriable ? this.computeNextAttemptAt() : undefined,
+      });
+      return;
     }
+
+    // Hors du try ci-dessus : un échec d'écriture ne doit jamais passer le message en RETRY_SCHEDULED (renvoi).
+    await this.deliveryLog.recordDelivered({
+      ...base,
+      sentAt: new Date(),
+    });
+  }
+
+  private computeNextAttemptAt(): Date {
+    const delayMs = resolveRetryDelayMinutes(this.configService.get('NOTIFICATION_RETRY_DELAY_MINUTES')) * 60 * 1000;
+    return new Date(Date.now() + delayMs);
   }
 
   private dispatch(label: string, task: () => Promise<unknown>) {
     void Promise.resolve()
       .then(task)
-      .catch((error: any) => {
-        this.logger.warn(`Notification "${label}" failed: ${error?.message || error}`);
+      .catch((error: unknown) => {
+        this.logger.warn(`Notification "${maskPersonalData(label)}" failed: ${this.describeFailure(error)}`);
       });
   }
 

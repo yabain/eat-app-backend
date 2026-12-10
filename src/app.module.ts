@@ -31,10 +31,11 @@ import { TablesModule } from './modules/tables/tables.module';
 import { ShareModule } from './modules/share/share.module';
 import { CronLeaseModule } from './common/cron-lease/cron-lease.module';
 import { CryptoModule } from './common/crypto/crypto.module';
+import { validate } from './config/env.validation';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({ isGlobal: true, validate }),
     ScheduleModule.forRoot(),
     MongooseModule.forRootAsync({
       inject: [ConfigService],

@@ -206,12 +206,19 @@ export class DeliveriesService implements OnModuleInit {
 
         const order = await this.orderModel.findById(delivery.orderId).session(session);
         if (!order) throw new NotFoundException('Order not found');
+        if (actor.role === UserRole.MANAGER && String(order.restaurantId) !== String(actor.restaurantId)) {
+          throw new ForbiddenException('You can only reassign deliveries for your restaurant');
+        }
 
         const oldDriverId = delivery.driverId;
         const newDriver = await this.userModel.findById(dto.driverId).session(session);
         if (!newDriver) throw new NotFoundException('New driver not found');
         if (newDriver.role !== UserRole.DRIVER) throw new BadRequestException('Assigned user must be a driver');
         if (newDriver.isActive === false) throw new BadRequestException('New driver is inactive');
+        if (newDriver.isDriverAvailable === false) throw new BadRequestException('New driver is unavailable');
+        if (actor.role === UserRole.MANAGER && String(newDriver.restaurantId || '') !== String(actor.restaurantId || '')) {
+          throw new ForbiddenException('Manager can only assign drivers from their restaurant');
+        }
 
         // Vérifier que le nouveau livreur n'a pas déjà une livraison active pour cette commande
         const existingDelivery = await this.deliveryModel.findOne({

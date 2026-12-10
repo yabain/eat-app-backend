@@ -14,6 +14,9 @@ const EVIL_LINK = 'https://evil.example/pay';
 
 const clientActor = { sub: String(CLIENT_ID), email: 'client@example.com', role: 'client' };
 
+/** Bornes par défaut (PlatformSettings.payment.limits) : encaissement 100 → 500 000 XAF. */
+const DEFAULT_LIMITS = { encaissementMin: 100, encaissementMax: 500000, decaissementMin: 100, decaissementMax: 150000 };
+
 function createModelMock() {
   return {
     create: jest.fn(),
@@ -110,6 +113,7 @@ describe('PaymentsService — paiement mobile money direct', () => {
   let connection: { startSession: jest.Mock };
   let order: ReturnType<typeof makeOrder>;
   let created: any;
+  let platformSettings: { getActiveEncaissementMethods: jest.Mock; getPaymentLimits: jest.Mock };
 
   /** Rend `paymentModel.findOne(...).sort(...)` renvoyant le Payment donné. */
   function setExistingPayment(payment: any) {
@@ -142,6 +146,18 @@ describe('PaymentsService — paiement mobile money direct', () => {
     userModel.findById.mockResolvedValue(makeUser());
     setExistingPayment(null);
 
+    // Mock platform settings - all methods active by default
+    platformSettings = {
+      getActiveEncaissementMethods: jest.fn().mockResolvedValue(['ORANGEMONEY', 'MTN']),
+      getPaymentLimits: jest.fn().mockResolvedValue(DEFAULT_LIMITS),
+    };
+
+    // Mock platform settings - all methods active by default
+    platformSettings = {
+      getActiveEncaissementMethods: jest.fn().mockResolvedValue(['ORANGEMONEY', 'MTN']),
+      getPaymentLimits: jest.fn().mockResolvedValue(DEFAULT_LIMITS),
+    };
+
     created = undefined;
     // Le chemin direct appelle create([doc]) ; le chemin hébergé appelle create(doc).
     paymentModel.create.mockImplementation(async (data: any) => {
@@ -163,6 +179,7 @@ describe('PaymentsService — paiement mobile money direct', () => {
       {} as any,
       {} as any,
       auditLogs as any,
+      platformSettings as any,
       connection as any,
     );
   });
@@ -1664,6 +1681,101 @@ describe('PaymentsService — paiement mobile money direct', () => {
       );
       expect(sort).toHaveBeenCalledWith({ updatedAt: 1 });
       expect(limit).toHaveBeenCalledWith(200);
+    });
+  });
+
+  describe('bornes d’encaissement (payment.limits) à l’initiation', () => {
+    const OUT_OF_RANGE_MESSAGE = 'Le montant de la commande doit être compris entre 5000 et 500000 XAF.';
+
+    function setEncaissementLimits(overrides: Record<string, number>) {
+      platformSettings.getPaymentLimits.mockResolvedValue({ ...DEFAULT_LIMITS, ...overrides });
+    }
+
+    it('direct : montant sous le minimum → PAYMENT_AMOUNT_OUT_OF_RANGE, aucun Payment, pas d’appel provider', async () => {
+      setEncaissementLimits({ encaissementMin: 5000 });
+
+      const error = await captureError(service.initiateDirectPayment(String(ORDER_ID), clientActor));
+
+      expect(error.getStatus()).toBe(400);
+      expect(errorCode(error)).toBe('PAYMENT_AMOUNT_OUT_OF_RANGE');
+      expect(provider.initiateDirectCharge).not.toHaveBeenCalled();
+      expect(paymentModel.create).not.toHaveBeenCalled();
+    });
+
+    it('direct : montant au-dessus du maximum → PAYMENT_AMOUNT_OUT_OF_RANGE', async () => {
+      setEncaissementLimits({ encaissementMax: 4000 });
+
+      const error = await captureError(service.initiateDirectPayment(String(ORDER_ID), clientActor));
+
+      expect(errorCode(error)).toBe('PAYMENT_AMOUNT_OUT_OF_RANGE');
+      expect(provider.initiateDirectCharge).not.toHaveBeenCalled();
+      expect(paymentModel.create).not.toHaveBeenCalled();
+    });
+
+    it('direct : un paiement en cours hors bornes n’est pas repris (contrôle avant la réutilisation)', async () => {
+      setEncaissementLimits({ encaissementMax: 4000 });
+      setExistingPayment(makeStoredPayment({ directChargeOutcome: 'unknown', providerRef: 'PROV-1' }));
+
+      const error = await captureError(service.initiateDirectPayment(String(ORDER_ID), clientActor));
+
+      expect(errorCode(error)).toBe('PAYMENT_AMOUNT_OUT_OF_RANGE');
+      expect(provider.getTransactionStatus).not.toHaveBeenCalled();
+      expect(provider.initiateDirectCharge).not.toHaveBeenCalled();
+      expect(paymentModel.create).not.toHaveBeenCalled();
+    });
+
+    it('direct : montant aux bornes incluses → accepté', async () => {
+      setEncaissementLimits({ encaissementMin: 4200, encaissementMax: 4200 });
+      provider.initiateDirectCharge.mockResolvedValue(acceptedResult);
+
+      const result = await service.initiateDirectPayment(String(ORDER_ID), clientActor);
+
+      expect(result.amount).toBe(4200);
+      expect(provider.initiateDirectCharge).toHaveBeenCalledTimes(1);
+    });
+
+    it('hébergé : montant hors bornes → BadRequest en français, aucun Payment, pas d’appel provider', async () => {
+      setEncaissementLimits({ encaissementMin: 5000 });
+
+      const error = await captureError(service.initiate(String(ORDER_ID), clientActor));
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.message).toBe(OUT_OF_RANGE_MESSAGE);
+      expect(provider.initiatePayment).not.toHaveBeenCalled();
+      expect(paymentModel.create).not.toHaveBeenCalled();
+    });
+
+    it('hébergé : un paiement en cours hors bornes n’est pas repris (contrôle avant la réutilisation)', async () => {
+      setEncaissementLimits({ encaissementMax: 4000 });
+      setExistingPayment(makeStoredPayment({ paymentMethod: undefined, directChargeOutcome: undefined }));
+
+      const error = await captureError(service.initiate(String(ORDER_ID), clientActor));
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.message).toContain('doit être compris entre');
+      expect(provider.initiatePayment).not.toHaveBeenCalled();
+      expect(provider.getTransactionStatus).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('méthode désactivée dans les paramètres (encaissement)', () => {
+    it('refuse avec PAYMENT_METHOD_UNAVAILABLE sans appeler le provider', async () => {
+      platformSettings.getActiveEncaissementMethods.mockResolvedValueOnce(['MTN']);
+
+      const error = await captureError(service.initiateDirectPayment(String(ORDER_ID), clientActor));
+
+      expect(errorCode(error)).toBe('PAYMENT_METHOD_UNAVAILABLE');
+      expect(provider.initiateDirectCharge).not.toHaveBeenCalled();
+      expect(paymentModel.create).not.toHaveBeenCalled();
+    });
+
+    it('toutes les méthodes désactivées : aucun paiement direct possible', async () => {
+      platformSettings.getActiveEncaissementMethods.mockResolvedValueOnce([]);
+
+      const error = await captureError(service.initiateDirectPayment(String(ORDER_ID), clientActor));
+
+      expect(errorCode(error)).toBe('PAYMENT_METHOD_UNAVAILABLE');
+      expect(provider.initiateDirectCharge).not.toHaveBeenCalled();
     });
   });
 });

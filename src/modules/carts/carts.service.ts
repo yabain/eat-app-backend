@@ -4,6 +4,8 @@ import { Model, Types } from 'mongoose';
 import { Cart, CartDocument } from '../../database/schemas/cart.schema';
 import { Category, CategoryDocument } from '../../database/schemas/category.schema';
 import { MenuItem, MenuItemDocument } from '../../database/schemas/menu-item.schema';
+import { Restaurant, RestaurantDocument } from '../../database/schemas/restaurant.schema';
+import { assertRestaurantOrderable } from '../../common/utils/restaurant-orderable.util';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 
@@ -17,6 +19,7 @@ export class CartsService {
     @InjectModel(Cart.name) private cartModel: Model<CartDocument>,
     @InjectModel(Category.name) private categoryModel: Model<CategoryDocument>,
     @InjectModel(MenuItem.name) private menuModel: Model<MenuItemDocument>,
+    @InjectModel(Restaurant.name) private restaurantModel: Model<RestaurantDocument>,
   ) {}
 
   private async findMenuItemOrFail(menuItemId: string) {
@@ -134,6 +137,7 @@ export class CartsService {
 
   async addItem(userId: string, dto: AddCartItemDto) {
     const menuItem = await this.findMenuItemOrFail(dto.menuItemId);
+    await assertRestaurantOrderable(this.restaurantModel, String(menuItem.restaurantId));
     const cart = await this.findOrCreateCart(userId);
 
     if (cart.restaurantId && String(cart.restaurantId) !== String(menuItem.restaurantId)) {

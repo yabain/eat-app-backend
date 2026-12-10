@@ -34,6 +34,7 @@ import {
   orderBalanceDistribution,
   orderPaymentAmount,
 } from './utils/order-balance-distribution.util';
+import { PlatformSettingsService } from '../platform-settings/platform-settings.service';
 
 /** Fenêtre pendant laquelle un appel direct `calling` est considéré comme encore en cours. */
 const DIRECT_CHARGE_IN_PROGRESS_MS = 60 * 1000;
@@ -60,6 +61,7 @@ export class PaymentsService implements OnModuleInit {
     private notifications: NotificationsService,
     private readonly cronLease: CronLeaseService,
     private auditLogs: AuditLogsService,
+    private readonly platformSettings: PlatformSettingsService,
     @InjectConnection() private readonly connection: Connection,
   ) {}
 
@@ -429,6 +431,17 @@ export class PaymentsService implements OnModuleInit {
       throw new BadRequestException('Le paiement est autorisé uniquement pour les commandes du jour.');
     }
     this.assertPaymentWindow(order);
+
+    // Bornes d'encaissement (PlatformSettings.payment.limits), avant la
+    // réutilisation d'un paiement en cours : s'applique aux nouvelles
+    // tentatives comme aux tentatives reprises.
+    const limits = await this.platformSettings.getPaymentLimits();
+    const orderAmount = orderPaymentAmount(order);
+    if (orderAmount < limits.encaissementMin || orderAmount > limits.encaissementMax) {
+      throw new BadRequestException(
+        `Le montant de la commande doit être compris entre ${limits.encaissementMin} et ${limits.encaissementMax} XAF.`,
+      );
+    }
 
     const existingPayment = await this.paymentModel
       .findOne({ orderId: order._id, status: PaymentStatus.PROCESSING })
@@ -886,8 +899,21 @@ export class PaymentsService implements OnModuleInit {
       isStaffInitiated,
     );
 
+    // Méthode désactivée pour l'encaissement dans les paramètres plateforme.
+    const activeEncaissementMethods = await this.platformSettings.getActiveEncaissementMethods();
+    if (!activeEncaissementMethods.includes(operator)) {
+      throw directChargeException('PAYMENT_METHOD_UNAVAILABLE');
+    }
+
     const paymentAmount = orderPaymentAmount(order);
     if (paymentAmount <= 0) throw new BadRequestException('Invalid order payment amount');
+
+    // Bornes d'encaissement (PlatformSettings.payment.limits) : contrôlé avant
+    // la réutilisation d'un paiement en cours (nouvelles tentatives comme reprises).
+    const limits = await this.platformSettings.getPaymentLimits();
+    if (paymentAmount < limits.encaissementMin || paymentAmount > limits.encaissementMax) {
+      throw directChargeException('PAYMENT_AMOUNT_OUT_OF_RANGE');
+    }
 
     const existingPayment = await this.paymentModel
       .findOne({ orderId: order._id, status: PaymentStatus.PROCESSING })

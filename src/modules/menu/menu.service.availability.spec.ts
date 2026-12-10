@@ -47,8 +47,9 @@ describe('MenuService — notifications de disponibilité', () => {
 
     await service.updateForActor({ role: UserRole.ADMIN }, itemId, { stock: 5 });
 
+    // Compare-and-set : la valeur de stock lue (0, ou absente) doit toujours correspondre.
     expect(model.findOneAndUpdate).toHaveBeenCalledWith(
-      { _id: itemId },
+      { _id: itemId, stock: { $in: [0, null] } },
       expect.objectContaining({ stock: 5, isAvailable: true }),
       { new: true },
     );

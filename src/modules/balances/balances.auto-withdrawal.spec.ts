@@ -62,6 +62,10 @@ describe('BalancesService — retrait automatique restaurant', () => {
       {} as any, // notifications
       cronLease as any,
       {} as any, // auditLogs
+      {
+        getActiveDecaissementMethods: jest.fn().mockResolvedValue(['ORANGEMONEY', 'MTN']),
+        getPaymentLimits: jest.fn().mockResolvedValue({ encaissementMin: 100, encaissementMax: 500000, decaissementMin: 100, decaissementMax: 150000 }),
+      } as any, // platformSettings
     );
 
     balance = jest.spyOn(service as any, 'balanceFor').mockResolvedValue(1500);

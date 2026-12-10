@@ -42,9 +42,9 @@ export class PlatformSettingsController {
   @ApiBearerAuth('bearer')
   @Get()
   @ApiOperation({ summary: 'Récupérer les paramètres de la plateforme (admin)' })
-  @ApiOkResponse({ description: 'Paramètres complets de la plateforme' })
+  @ApiOkResponse({ description: 'Paramètres complets de la plateforme (passerelle WhatsApp : url et hasPassword, jamais le secret)' })
   getAdminSettings() {
-    return this.settingsService.getPublicSettings();
+    return this.settingsService.getAdminSettings();
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

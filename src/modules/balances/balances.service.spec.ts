@@ -28,6 +28,10 @@ describe('BalancesService — backfill des soldes', () => {
       {} as any, // notifications
       cronLease as any,
       {} as any, // auditLogs
+      {
+        getActiveDecaissementMethods: jest.fn().mockResolvedValue(['ORANGEMONEY', 'MTN']),
+        getPaymentLimits: jest.fn().mockResolvedValue({ encaissementMin: 100, encaissementMax: 500000, decaissementMin: 100, decaissementMax: 150000 }),
+      } as any, // platformSettings
     );
   });
 

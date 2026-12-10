@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import {
+  DEFAULT_PAYMENT_LIMITS,
+  PAYMENT_LIMIT_BOUNDS,
   PlatformSettings,
   PlatformSettingsDocument,
 } from '../../database/schemas/platform-settings.schema';
@@ -13,6 +15,7 @@ import {
   UpdatePlatformSettingsDto,
   UpdateTestimonialDto,
   UpdateWhatsappGatewayDto,
+  PlatformPaymentMethodConfigDto,
 } from './dto/platform-settings.dto';
 import { currentHourInTz, isOrderingOpen } from '../../common/utils/ordering-window.util';
 import {
@@ -36,9 +39,31 @@ export class PlatformSettingsService {
     private readonly cryptoService: CryptoService,
   ) {}
 
+  /**
+   * Paramètres exposés sans authentification. `whatsappGateway` (URL interne et
+   * mot de passe chiffré) n'en fait jamais partie : l'admin le lit via
+   * GET /platform-settings/whatsapp-gateway.
+   */
   async getPublicSettings() {
     const settings = await this.getOrCreateSettings();
+    return this.toPublicPayload(settings);
+  }
+
+  /**
+   * Vue admin : mêmes paramètres que la vue publique, plus l'état de la passerelle
+   * WhatsApp sous forme non sensible (`{ url, hasPassword }`, sans le secret).
+   */
+  async getAdminSettings() {
+    const settings = await this.getOrCreateSettings();
+    return {
+      ...this.toPublicPayload(settings),
+      whatsappGateway: this.buildWhatsappGatewayResponse(settings),
+    };
+  }
+
+  private toPublicPayload(settings: any) {
     const obj = settings.toObject() as any;
+    delete obj.whatsappGateway;
     if (obj.merlin) {
       obj.merlin = {
         enabled: obj.merlin.enabled ?? true,
@@ -129,6 +154,24 @@ export class PlatformSettingsService {
 
     if (dto.merlinEnabled !== undefined) {
       set.merlinEnabled = dto.merlinEnabled;
+    }
+
+    if (dto.payment) {
+      if (dto.payment.methods !== undefined) {
+        set['payment.methods'] = dto.payment.methods.map((m: PlatformPaymentMethodConfigDto, index: number) => ({
+          method: m.method,
+          activeEncaissement: m.activeEncaissement ?? true,
+          activeDecaissement: m.activeDecaissement ?? true,
+          order: m.order ?? index,
+        }));
+      }
+      if (dto.payment.limits !== undefined) {
+        // Fusion avec les valeurs stockées (ou par défaut) AVANT validation :
+        // un PATCH partiel ne doit pas faire passer min > max par rapport à
+        // l'autre borne déjà enregistrée.
+        const currentLimits = resolvePaymentLimits((settings.toObject() as any).payment?.limits);
+        set['payment.limits'] = mergePaymentLimits(currentLimits, dto.payment.limits);
+      }
     }
 
     if (dto.socialLinks) {
@@ -287,6 +330,54 @@ export class PlatformSettingsService {
         `Les commandes sont fermées en dehors des heures de service (${formatHourLabel(window.startHour)} - ${formatHourLabel(window.endHour)} ${window.timezone}).`,
       );
     }
+  }
+
+  /**
+   * Méthodes actives pour l'encaissement (paiements clients). Une liste vide
+   * signifie qu'aucune méthode n'est active : tout paiement direct est refusé.
+   */
+  async getActiveEncaissementMethods(): Promise<PaymentMethodCode[]> {
+    const settings = await this.getOrCreateSettings();
+    return resolvePaymentMethods((settings.toObject() as any).payment?.methods)
+      .filter((m) => m.activeEncaissement)
+      .map((m) => m.method);
+  }
+
+  /**
+   * Méthodes actives pour le décaissement (retraits). Une liste vide signifie
+   * qu'aucun retrait n'est possible.
+   */
+  async getActiveDecaissementMethods(): Promise<PaymentMethodCode[]> {
+    const settings = await this.getOrCreateSettings();
+    return resolvePaymentMethods((settings.toObject() as any).payment?.methods)
+      .filter((m) => m.activeDecaissement)
+      .map((m) => m.method);
+  }
+
+  /**
+   * Bornes de montant (XAF) des encaissements et décaissements, avec les
+   * valeurs par défaut pour tout champ absent. Lu par les services qui
+   * contrôlent chaque transaction (commande, initiation de paiement, retrait).
+   */
+  async getPaymentLimits(): Promise<PaymentLimits> {
+    const settings = await this.getOrCreateSettings();
+    return resolvePaymentLimits((settings.toObject() as any).payment?.limits);
+  }
+
+  /**
+   * Vérifie si une méthode est active pour l'encaissement.
+   */
+  async isMethodActiveForEncaissement(method: PaymentMethodCode): Promise<boolean> {
+    const active = await this.getActiveEncaissementMethods();
+    return active.includes(method);
+  }
+
+  /**
+   * Vérifie si une méthode est active pour le décaissement.
+   */
+  async isMethodActiveForDecaissement(method: PaymentMethodCode): Promise<boolean> {
+    const active = await this.getActiveDecaissementMethods();
+    return active.includes(method);
   }
 
   async updateWhatsappGateway(dto: UpdateWhatsappGatewayDto) {
@@ -463,6 +554,7 @@ export class PlatformSettingsService {
       partners: [],
       merlin: { enabled: true, visible: true, logo: '', welcomeImage: '', openRouterApiKey: '', temperature: 0.7, reasoningLevel: 'medium' },
       whatsappGateway: { url: '', encryptedPassword: '' },
+      payment: { methods: resolvePaymentMethods([]) },
     });
   }
 
@@ -475,8 +567,108 @@ export class PlatformSettingsService {
       socialLinks: sortByOrder(settings.socialLinks),
       partners: sortByOrder(settings.partners),
       testimonials: sortByOrder(settings.testimonials),
+      // Toujours la liste complète (ORANGEMONEY, MTN) : l'admin voit chaque méthode, même
+      // sur un document créé avant l'introduction de ces paramètres.
+      payment: {
+        methods: resolvePaymentMethods(settings.payment?.methods),
+        limits: resolvePaymentLimits(settings.payment?.limits),
+      },
     };
   }
+}
+
+/** Méthodes de paiement mobile money pilotables depuis les paramètres plateforme. */
+export const PAYMENT_METHOD_CODES = ['ORANGEMONEY', 'MTN'] as const;
+export type PaymentMethodCode = (typeof PAYMENT_METHOD_CODES)[number];
+
+export interface ResolvedPaymentMethod {
+  method: PaymentMethodCode;
+  activeEncaissement: boolean;
+  activeDecaissement: boolean;
+  order: number;
+}
+
+/**
+ * Complète la configuration stockée : chaque méthode connue apparaît exactement
+ * une fois, et une méthode absente du document est considérée active (encaissement
+ * et décaissement). Garantit qu'une désactivation explicite reste bloquante, même
+ * si toutes les méthodes sont désactivées.
+ */
+export function resolvePaymentMethods(stored: unknown): ResolvedPaymentMethod[] {
+  const list: any[] = Array.isArray(stored) ? stored : [];
+  return PAYMENT_METHOD_CODES.map((code, index) => {
+    const found = list.find((m) => m?.method === code);
+    return {
+      method: code,
+      activeEncaissement: found ? found.activeEncaissement !== false : true,
+      activeDecaissement: found ? found.activeDecaissement !== false : true,
+      order: found && Number.isFinite(Number(found.order)) ? Number(found.order) : index,
+    };
+  }).sort((a, b) => a.order - b.order);
+}
+
+/** Clés des bornes de montant, dans l'ordre d'affichage. */
+const PAYMENT_LIMIT_KEYS = ['encaissementMin', 'encaissementMax', 'decaissementMin', 'decaissementMax'] as const;
+
+/** Bornes de montant (XAF) : encaissement (paiements clients) et décaissement (retraits). */
+export interface PaymentLimits {
+  encaissementMin: number;
+  encaissementMax: number;
+  decaissementMin: number;
+  decaissementMax: number;
+}
+
+/**
+ * Complète les bornes stockées : chaque champ absent (ou non entier) prend sa
+ * valeur par défaut, les valeurs valides sont conservées telles quelles. Permet
+ * de lire un document historique sans migration.
+ */
+export function resolvePaymentLimits(stored: unknown): PaymentLimits {
+  const source: Record<string, unknown> =
+    stored && typeof stored === 'object' ? (stored as Record<string, unknown>) : {};
+  const pick = (key: keyof PaymentLimits): number => {
+    const value = source[key];
+    return typeof value === 'number' && Number.isInteger(value) ? value : DEFAULT_PAYMENT_LIMITS[key];
+  };
+  return {
+    encaissementMin: pick('encaissementMin'),
+    encaissementMax: pick('encaissementMax'),
+    decaissementMin: pick('decaissementMin'),
+    decaissementMax: pick('decaissementMax'),
+  };
+}
+
+/**
+ * Applique un PATCH partiel sur les bornes courantes et valide le résultat :
+ * entiers dans PAYMENT_LIMIT_BOUNDS, puis min <= max pour chaque sens.
+ * Lève une BadRequestException (messages en français) sinon.
+ */
+export function mergePaymentLimits(
+  current: PaymentLimits,
+  patch: Partial<Record<keyof PaymentLimits, unknown>>,
+): PaymentLimits {
+  const next: PaymentLimits = { ...current };
+  for (const key of PAYMENT_LIMIT_KEYS) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (!Number.isInteger(value)) {
+      throw new BadRequestException(`${key} doit être un nombre entier`);
+    }
+    const amount = value as number;
+    if (amount < PAYMENT_LIMIT_BOUNDS.min || amount > PAYMENT_LIMIT_BOUNDS.max) {
+      throw new BadRequestException(
+        `${key} doit être compris entre ${PAYMENT_LIMIT_BOUNDS.min} et ${PAYMENT_LIMIT_BOUNDS.max} XAF`,
+      );
+    }
+    next[key] = amount;
+  }
+  if (next.encaissementMin > next.encaissementMax) {
+    throw new BadRequestException('encaissementMin doit être inférieur ou égal à encaissementMax');
+  }
+  if (next.decaissementMin > next.decaissementMax) {
+    throw new BadRequestException('decaissementMin doit être inférieur ou égal à decaissementMax');
+  }
+  return next;
 }
 
 function clampRating(value: any): number {

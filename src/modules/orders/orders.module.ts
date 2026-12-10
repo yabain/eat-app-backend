@@ -7,6 +7,7 @@ import { PromoCode, PromoCodeSchema } from '../../database/schemas/promo-code.sc
 import { User, UserSchema } from '../../database/schemas/user.schema';
 import { Cart, CartSchema } from '../../database/schemas/cart.schema';
 import { Delivery, DeliverySchema } from '../../database/schemas/delivery.schema';
+import { Restaurant, RestaurantSchema } from '../../database/schemas/restaurant.schema';
 import {
   PromoCodeRedemption,
   PromoCodeRedemptionSchema,
@@ -29,6 +30,7 @@ import { PaymentsModule } from '../payments/payments.module';
       { name: Cart.name, schema: CartSchema },
       { name: Delivery.name, schema: DeliverySchema },
       { name: PromoCodeRedemption.name, schema: PromoCodeRedemptionSchema },
+      { name: Restaurant.name, schema: RestaurantSchema },
     ]),
     NotificationsModule,
     MenuModule,

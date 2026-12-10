@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpStatus, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -145,12 +146,19 @@ export class BalancesWebhookController {
   constructor(private readonly service: BalancesService) {}
 
   @Post('withdrawals/:id/webhook/digikuntz')
-  @ApiOperation({ summary: 'Webhook DigiKuntz pour actualiser un retrait' })
-  processDigikuntzWithdrawalWebhook(
+  @ApiOperation({
+    summary: 'Webhook DigiKuntz pour actualiser un retrait',
+    description:
+      "Le payload n'est qu'un déclencheur : le statut est relu côté DigiKuntz avant toute transition. Si DigiKuntz ne confirme pas, aucun changement d'état n'est appliqué et la réponse est 202 (réconciliation par le cron).",
+  })
+  async processDigikuntzWithdrawalWebhook(
     @Param('id') id: string,
     @Body() payload: any,
+    @Res({ passthrough: true }) res: Response,
     @Query('token') token?: string,
   ) {
-    return this.service.processDigikuntzWithdrawalWebhook(id, payload, token);
+    const result: any = await this.service.processDigikuntzWithdrawalWebhook(id, payload, token);
+    if (result?.applied === false) res.status(HttpStatus.ACCEPTED);
+    return result;
   }
 }

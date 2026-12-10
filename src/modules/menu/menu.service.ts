@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, SortOrder, Types } from 'mongoose';
 import { UserRole } from '../../common/enums/roles.enum';
@@ -12,6 +12,10 @@ import { MenuInventoryService } from './menu-inventory.service';
 import { UpdateMenuItemDto } from './dto/update-menu-item.dto';
 import { deleteLocalUpload, deleteReplacedLocalUpload } from '../../common/utils/local-upload.util';
 import { FavoritesService } from '../favorites/favorites.service';
+import { RESTAURANT_PUBLIC_SELECT } from '../restaurants/restaurant-public.projection';
+
+const MENU_STOCK_CONFLICT_MESSAGE =
+  'Stock was modified by another operation (for example an order) while this update was in progress. Reload the menu item and retry.';
 
 @Injectable()
 export class MenuService {
@@ -140,6 +144,15 @@ export class MenuService {
     const value = String(restaurantId || '');
     if (!Types.ObjectId.isValid(value)) return value;
     return { $in: [value, new Types.ObjectId(value)] };
+  }
+
+  /**
+   * Précondition de stock pour le compare-and-set : la valeur lue. Un document sans
+   * champ `stock` (ancien enregistrement) vaut 0 et doit aussi correspondre.
+   */
+  private stockPrecondition(stock: number | null | undefined): number | { $in: Array<number | null> } {
+    const value = Number(stock ?? 0);
+    return value === 0 ? { $in: [0, null] } : value;
   }
 
   async findPublicByRestaurant(
@@ -283,7 +296,8 @@ export class MenuService {
   async findPublicOne(id: string) {
     const item = await this.model
       .findOne({ _id: id, isActive: true })
-      .populate('restaurantId')
+      // Liste blanche : `status` reste inclus (contrôle ci-dessous), mais pas autoWithdrawal ni managerId.
+      .populate({ path: 'restaurantId', select: RESTAURANT_PUBLIC_SELECT })
       .populate('categoryId');
     if (!item) throw new NotFoundException('Menu item not found');
     if ((item.restaurantId as any)?.status !== 'active') throw new NotFoundException('Menu item not found');
@@ -323,11 +337,11 @@ export class MenuService {
     if (actor.role === UserRole.EMPLOYEE) {
       delete (payload as any).isActive;
     }
+    // Contrôle d'appartenance d'abord. Aucun fichier n'est supprimé sur ce chemin :
+    // payload.image est fourni par le client et ne prouve pas que le fichier appartient
+    // au restaurant de l'acteur (suppression inter-tenant sinon possible).
     const existing = await this.model.findOne(filter);
-    if (!existing) {
-      await deleteLocalUpload(payload.image);
-      throw new NotFoundException('Menu item not found');
-    }
+    if (!existing) throw new NotFoundException('Menu item not found');
 
     // Validation des accompagnements proposés : utilise la nouvelle catégorie
     // si elle change, sinon celle déjà liée au menu item.
@@ -340,8 +354,20 @@ export class MenuService {
 
     const wasSellable = this.isSellable(existing);
 
-    const item = await this.model.findOneAndUpdate(filter, payload, { new: true });
-    if (!item) throw new NotFoundException('Menu item not found');
+    // Compare-and-set sur le stock : la mise à jour ne s'applique que si le stock
+    // est toujours celui lu. Une commande (décrément) ou un reset concurrent fait
+    // échouer l'écriture au lieu d'être écrasé silencieusement.
+    const writeFilter: any = { ...filter };
+    if (payload.stock !== undefined) writeFilter.stock = this.stockPrecondition(existing.stock);
+
+    const item = await this.model.findOneAndUpdate(writeFilter, payload, { new: true });
+    if (!item) {
+      if (payload.stock !== undefined && (await this.model.exists(filter))) {
+        throw new ConflictException(MENU_STOCK_CONFLICT_MESSAGE);
+      }
+      throw new NotFoundException('Menu item not found');
+    }
+    // Suppression de l'ancien fichier : seulement après contrôle d'appartenance et mise à jour réussie.
     if (payload.image !== undefined) await deleteReplacedLocalUpload(existing.image, payload.image);
 
     if (!wasSellable && this.isSellable(item)) {

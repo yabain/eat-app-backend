@@ -9,6 +9,7 @@ import { WithdrawalRequest, WithdrawalRequestSchema } from '../../database/schem
 import { Payment, PaymentSchema } from '../../database/schemas/payment.schema';
 import { DigikuntzProvider } from '../payments/providers/digikuntz.provider';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module';
 import { BalancesController, BalancesWebhookController } from './balances.controller';
 import { BalancesService } from './balances.service';
 
@@ -24,6 +25,7 @@ import { BalancesService } from './balances.service';
       { name: Payment.name, schema: PaymentSchema },
     ]),
     NotificationsModule,
+    PlatformSettingsModule,
   ],
   providers: [BalancesService, DigikuntzProvider],
   controllers: [BalancesController, BalancesWebhookController],

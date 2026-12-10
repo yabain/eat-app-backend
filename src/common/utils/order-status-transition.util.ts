@@ -10,6 +10,10 @@ const MANUAL_ORDER_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {
 const ADMIN_ORDER_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {
   [OrderStatus.ASSIGNED]: [OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED],
   [OrderStatus.OUT_FOR_DELIVERY]: [OrderStatus.DELIVERED],
+};
+
+/** Transitions réservées au seul ADMIN (clôture d'une commande livrée). */
+const ADMIN_ONLY_ORDER_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {
   [OrderStatus.DELIVERED]: [OrderStatus.CLOSED],
 };
 
@@ -18,6 +22,9 @@ export function canManuallyTransitionOrderStatus(
   nextStatus: OrderStatus,
   role?: UserRole,
 ): boolean {
+  if (role === UserRole.ADMIN && ADMIN_ONLY_ORDER_TRANSITIONS[currentStatus]?.includes(nextStatus)) {
+    return true;
+  }
   if (role && [UserRole.ADMIN, UserRole.MANAGER].includes(role)) {
     if (ADMIN_ORDER_TRANSITIONS[currentStatus]?.includes(nextStatus)) return true;
   }
@@ -31,6 +38,9 @@ export function allowedManualOrderStatuses(
   const adminTransitions = role && [UserRole.ADMIN, UserRole.MANAGER].includes(role)
     ? (ADMIN_ORDER_TRANSITIONS[currentStatus] || [])
     : [];
+  const adminOnlyTransitions = role === UserRole.ADMIN
+    ? (ADMIN_ONLY_ORDER_TRANSITIONS[currentStatus] || [])
+    : [];
   const manualTransitions = MANUAL_ORDER_TRANSITIONS[currentStatus] || [];
-  return [...adminTransitions, ...manualTransitions];
+  return [...adminTransitions, ...adminOnlyTransitions, ...manualTransitions];
 }

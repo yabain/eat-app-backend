@@ -12,6 +12,7 @@ import { PaymentsService } from './payments.service';
 import { DigikuntzProvider } from './providers/digikuntz.provider';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { MenuModule } from '../menu/menu.module';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { MenuModule } from '../menu/menu.module';
     ]),
     NotificationsModule,
     MenuModule,
+    PlatformSettingsModule,
   ],
   providers: [PaymentsService, DigikuntzProvider],
   controllers: [PaymentsController, DigikuntzWebhookController],
