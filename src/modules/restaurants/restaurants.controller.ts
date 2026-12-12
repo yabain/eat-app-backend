@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UnsupportedMediaTypeException, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UnsupportedMediaTypeException, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -13,6 +13,7 @@ import { CreateRestaurantDto } from './dto/create-restaurant.dto';
 import { UpdateRestaurantMediaDto } from './dto/update-restaurant-media.dto';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto';
 import { UpdateAutoWithdrawalDto } from './dto/update-auto-withdrawal.dto';
+import { UpdateRestaurantCategorySettingsDto } from './dto/update-restaurant-category-settings.dto';
 import { AssignEmployeeDto } from './dto/assign-employee.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -109,6 +110,48 @@ export class RestaurantsController {
   @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
   @ApiOkResponse({ description: 'Restaurant trouvé', type: RestaurantResponseDto })
   findOneForAdmin(@Param('id') id: string) { return this.service.findOneForAdmin(id); }
+
+  @Get(':id/categories')
+  @ApiOperation({
+    summary: 'Catégories visibles pour la commande d’un restaurant',
+    description:
+      'Catégories actives non masquées pour ce restaurant, ordonnées selon les réglages du restaurant. Route publique.',
+  })
+  @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
+  @ApiOkResponse({ description: 'Catégories visibles ordonnées', type: [Object] })
+  listPublicCategories(@Param('id') id: string) { return this.service.listPublicCategories(id); }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.MANAGER)
+  @Get(':id/category-settings')
+  @ApiBearerAuth('bearer')
+  @ApiOperation({ summary: 'Réglages de catégories du restaurant (admin ou manager du restaurant)' })
+  @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
+  @ApiOkResponse({ description: 'Réglages des catégories' })
+  getCategorySettings(@Param('id') id: string, @Req() req: any) {
+    return this.service.getCategorySettings(id, req.user);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.MANAGER)
+  @Put(':id/category-settings')
+  @ApiBearerAuth('bearer')
+  @ApiOperation({
+    summary: 'Mettre à jour la visibilité et l’ordre des catégories du restaurant',
+    description:
+      'Remplace l’intégralité des réglages. Les catégories absentes repassent au comportement par défaut (visible, ordre global).',
+  })
+  @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })
+  @ApiBody({ type: UpdateRestaurantCategorySettingsDto })
+  @ApiOkResponse({ description: 'Réglages des catégories mis à jour' })
+  updateCategorySettings(
+    @Param('id') id: string,
+    @Body() dto: UpdateRestaurantCategorySettingsDto,
+    @Req() req: any,
+  ) {
+    return this.service.updateCategorySettings(id, req.user, dto);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Détail restaurant par id' })
   @ApiParam({ name: 'id', example: '665d58e63d7bfeb8f7f6172e' })

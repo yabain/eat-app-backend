@@ -5,21 +5,28 @@ export type ChatUserDocument = HydratedDocument<ChatUser>;
 export const CHAT_AVATAR_TTL_HOURS = 12;
 
 /**
- * Avatar de chat (ChatUser) : identité éphémère qu'un client pose en scannant
- * le QR de la table. Les avatars non persistants expirent après 12 h — le TTL
- * Mongo supprime le document, mais PAS ses messages : la cascade est assurée
- * par le cron de purge du module chat (T17) et par la suppression manuelle
- * (DELETE /chat/avatars/:id).
+ * Avatar de chat (ChatUser) : identité qu'un client pose en scannant le QR de
+ * la table. Persistée en base dès la création (le client ne fait que cacher).
  *
- * ⚠️ TTL : pour `isPersistant: true`, le champ `expiresAt` doit rester ABSENT
- * (jamais posé à null explicitement) — c'est la condition de non-expiration.
+ * Expiration : les avatars non persistants expirent après 12 h. Il n'y a PAS
+ * de TTL Mongo sur `expiresAt` : l'expiration est explicite — le cron
+ * `purgeExpiredAvatars` supprime l'avatar ET ses messages et émet
+ * `avatar:removed`. Les avatars persistants n'ont jamais `expiresAt`.
+ *
+ * Détachement : quand la position ou la table est supprimée, un avatar
+ * PERSISTANT est détaché (positionId et tableId retirés, restaurantId et avatar
+ * conservés) — d'où `positionId` / `tableId` optionnels en base.
+ *
+ * ⚠️ Pour `isPersistant: true`, le champ `expiresAt` doit rester ABSENT
+ * (jamais posé à null explicitement).
  */
 @Schema({ timestamps: true })
 export class ChatUser {
   @Prop({ type: SchemaTypes.ObjectId, ref: 'Restaurant', required: true }) restaurantId: Types.ObjectId;
-  @Prop({ type: SchemaTypes.ObjectId, ref: 'TablePosition', required: true }) positionId: Types.ObjectId;
-  /** Table du siège scanné — dénormalisée depuis la position à la création. */
-  @Prop({ type: SchemaTypes.ObjectId, ref: 'Table', required: true }) tableId: Types.ObjectId;
+  /** Siège de l'avatar. Absent si l'avatar persistant a été détaché (siège supprimé). */
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'TablePosition', required: false }) positionId?: Types.ObjectId;
+  /** Table du siège scanné — dénormalisée depuis la position. Absente si détaché. */
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'Table', required: false }) tableId?: Types.ObjectId;
   /** Pseudo public : alphanumérique strict (pas de ponctuation/emoji). */
   @Prop({ required: true, match: /^[a-zA-Z0-9]+$/ }) pseudo: string;
   @Prop({ required: true, enum: ['M', 'F'] }) sex: 'M' | 'F';
@@ -46,6 +53,7 @@ export const ChatUserSchema = SchemaFactory.createForClass(ChatUser);
 ChatUserSchema.index({ positionId: 1, status: 1 });
 ChatUserSchema.index({ restaurantId: 1 });
 ChatUserSchema.index({ tableId: 1 });
-// TTL : supprime le document quand expiresAt est atteint. Les documents sans
-// expiresAt (avatars persistants) ne sont jamais touchés par l'index TTL.
-ChatUserSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+// Index SIMPLE (pas de TTL) : sert la requête du cron d'expiration. Un index
+// TTL `expireAfterSeconds` existant en base est supprimé au boot par
+// ChatService.ensureAvatarExpiryIndex().
+ChatUserSchema.index({ expiresAt: 1 });

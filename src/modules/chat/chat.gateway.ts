@@ -15,6 +15,18 @@ import { ChatService } from './chat.service';
 import { ChatRealtimeService } from './chat-realtime.service';
 
 /**
+ * Code stable d'un refus de `join`, transmis au client avec `join:error`.
+ * `AVATAR_INVALID` est récupérable (l'utilisateur garde sa table et recrée un
+ * avatar) ; les autres codes signifient que la table elle-même est inutilisable.
+ */
+export type ChatJoinErrorCode =
+  | 'INVALID_TABLE_ID'
+  | 'TABLE_NOT_FOUND'
+  | 'TABLE_INACTIVE'
+  | 'AVATAR_INVALID'
+  | 'INTERNAL';
+
+/**
  * Gateway socket.io du yChat.
  *
  * Contrat FIGÉ (le frontend est écrit en parallèle avec ces noms exacts) :
@@ -105,6 +117,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
    * 'table:<id>:avatar:<id>' (diffusion ciblée des messages privés, M1).
    * Le résultat est renvoyé par ack si le client en fournit un, sinon via
    * l'événement 'join:error' en cas d'échec.
+   *
+   * `join:error` porte un `code` STABLE qui permet au client de distinguer un
+   * problème de TABLE (il doit quitter le chat) d'un problème d'AVATAR (il garde
+   * sa table et recrée/rattache un avatar). Sans ce code, un avatar expiré
+   * éjectait l'utilisateur alors que le siège était toujours valide.
    */
   @SubscribeMessage('join')
   handleJoin(client: Socket, payload: { tableId?: string; avatarId?: string }, acknowledge?: (result: unknown) => void) {
@@ -112,37 +129,32 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     const finish = (result: unknown) => {
       if (typeof acknowledge === 'function') acknowledge(result);
     };
+    const fail = (error: string, code: ChatJoinErrorCode) => {
+      const result = { ok: false, error, code };
+      client.emit('join:error', { tableId, code });
+      finish(result);
+      return result;
+    };
 
     if (!Types.ObjectId.isValid(tableId)) {
-      const error = { ok: false, error: 'tableId invalide' };
-      client.emit('join:error', { tableId });
-      finish(error);
-      return error;
+      return fail('tableId invalide', 'INVALID_TABLE_ID');
     }
 
     return this.chatService
       .findTableById(tableId)
       .then(async (table) => {
         if (!table) {
-          const error = { ok: false, error: 'Table introuvable' };
-          client.emit('join:error', { tableId });
-          finish(error);
-          return error;
+          return fail('Table introuvable', 'TABLE_NOT_FOUND');
         }
         if (!table.isActive) {
-          const error = { ok: false, error: 'Table désactivée' };
-          client.emit('join:error', { tableId });
-          finish(error);
-          return error;
+          return fail('Table désactivée', 'TABLE_INACTIVE');
         }
 
         const avatarId = payload?.avatarId ? String(payload.avatarId) : null;
         if (avatarId) {
           const invalid = await this.validateAvatarAssociation(client, tableId, avatarId);
           if (invalid) {
-            client.emit('join:error', { tableId });
-            finish(invalid);
-            return invalid;
+            return fail(invalid.error, 'AVATAR_INVALID');
           }
         }
 
@@ -163,9 +175,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       })
       .catch((err) => {
         this.logger.warn(`join(${tableId}) failed: ${err?.message || err}`);
-        const error = { ok: false, error: 'Erreur interne' };
-        finish(error);
-        return error;
+        return fail('Erreur interne', 'INTERNAL');
       });
   }
 

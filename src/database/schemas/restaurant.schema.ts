@@ -10,6 +10,24 @@ export interface AutoWithdrawalSettings {
   updatedBy?: Types.ObjectId;
 }
 
+/**
+ * Réglage d'une catégorie globale pour un restaurant donné.
+ * Une catégorie absente de `Restaurant.categorySettings` reste visible et
+ * suit l'ordre global de la catégorie.
+ */
+@Schema({ _id: false })
+export class RestaurantCategorySetting {
+  @Prop({ type: Types.ObjectId, ref: 'Category', required: true })
+  categoryId: Types.ObjectId;
+
+  @Prop({ default: true })
+  isVisible: boolean;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  order: number;
+}
+export const RestaurantCategorySettingSchema = SchemaFactory.createForClass(RestaurantCategorySetting);
+
 @Schema({ timestamps: true })
 export class Restaurant {
   @Prop({ required: true }) name: string;
@@ -35,6 +53,13 @@ export class Restaurant {
    */
   @Prop({ type: Object, default: () => ({ enabled: false }) })
   autoWithdrawal?: AutoWithdrawalSettings;
+
+  /**
+   * Surcharges par restaurant des catégories globales (visibilité et ordre).
+   * Vide = toutes les catégories actives restent visibles dans l'ordre global.
+   */
+  @Prop({ type: [RestaurantCategorySettingSchema], default: [] })
+  categorySettings: RestaurantCategorySetting[];
 }
 export const RestaurantSchema = SchemaFactory.createForClass(Restaurant);
 RestaurantSchema.index({ status: 1, order: 1, createdAt: -1 });

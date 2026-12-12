@@ -2,7 +2,12 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { UserRole } from '../../common/enums/roles.enum';
-import { Restaurant, RestaurantDocument } from '../../database/schemas/restaurant.schema';
+import { Category, CategoryDocument } from '../../database/schemas/category.schema';
+import {
+  Restaurant,
+  RestaurantCategorySetting,
+  RestaurantDocument,
+} from '../../database/schemas/restaurant.schema';
 import { User, UserDocument } from '../../database/schemas/user.schema';
 import { buildPaginationMeta, normalizePagination } from '../../common/pagination/paginate';
 import { buildContainsRegex } from '../../common/utils/search.util';
@@ -13,16 +18,25 @@ import { CreateRestaurantDto } from './dto/create-restaurant.dto';
 import { UpdateRestaurantMediaDto } from './dto/update-restaurant-media.dto';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto';
 import { UpdateAutoWithdrawalDto } from './dto/update-auto-withdrawal.dto';
+import { UpdateRestaurantCategorySettingsDto } from './dto/update-restaurant-category-settings.dto';
 import {
   detectCameroonMobileMoneyOperator,
   normalizeCameroonPhone,
 } from '../../common/utils/cameroon-mobile-money.util';
+
+/**
+ * Ordre effectif des catégories qui n'ont pas encore de réglage alors que le
+ * restaurant en a déjà : elles restent visibles mais sont placées à la fin,
+ * afin qu'une nouvelle catégorie globale n'apparaisse pas au milieu du menu.
+ */
+const UNCONFIGURED_CATEGORY_ORDER = 1_000_000;
 
 @Injectable()
 export class RestaurantsService {
   constructor(
     @InjectModel(Restaurant.name) private model: Model<RestaurantDocument>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectModel(Category.name) private categoryModel: Model<CategoryDocument>,
   ) {}
 
   private async validateManager(managerId?: string) {
@@ -47,6 +61,141 @@ export class RestaurantsService {
       throw new ForbiddenException('You can only manage employees from your restaurant');
     }
     return restaurant;
+  }
+
+  /** Indexe les surcharges de catégories par id de catégorie. */
+  private categorySettingsMap(
+    settings?: RestaurantCategorySetting[] | null,
+  ): Map<string, { isVisible: boolean; order: number }> {
+    const map = new Map<string, { isVisible: boolean; order: number }>();
+    for (const setting of settings || []) {
+      if (!setting?.categoryId) continue;
+      map.set(String(setting.categoryId), {
+        isVisible: setting.isVisible !== false,
+        order: Number(setting.order ?? 0),
+      });
+    }
+    return map;
+  }
+
+  /**
+   * Catégories actives visibles pour un restaurant, dans l'ordre configuré.
+   * Route publique : aucune donnée interne du restaurant n'est exposée.
+   */
+  async listPublicCategories(restaurantId: string) {
+    if (!Types.ObjectId.isValid(String(restaurantId || ''))) {
+      throw new NotFoundException('Restaurant not found');
+    }
+    const restaurant = await this.model
+      .findOne({ _id: restaurantId, status: 'active' })
+      .select('_id categorySettings')
+      .lean();
+    if (!restaurant) throw new NotFoundException('Restaurant not found');
+
+    const categories = await this.categoryModel
+      .find({ isActive: true })
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+    const overrides = this.categorySettingsMap((restaurant as any).categorySettings);
+    const hasOverrides = overrides.size > 0;
+
+    const data = categories
+      .map((category: any) => {
+        const override = overrides.get(String(category._id));
+        return {
+          category,
+          isVisible: override ? override.isVisible : true,
+          order: override
+            ? override.order
+            : hasOverrides
+              ? UNCONFIGURED_CATEGORY_ORDER + Number(category.order ?? 0)
+              : Number(category.order ?? 0),
+        };
+      })
+      .filter((entry) => entry.isVisible)
+      .sort(
+        (a, b) =>
+          a.order - b.order ||
+          String(a.category.name || '').localeCompare(String(b.category.name || '')),
+      )
+      .map((entry) => ({ ...entry.category, order: entry.order }));
+
+    return { data };
+  }
+
+  /**
+   * Réglages de toutes les catégories actives pour un restaurant.
+   * Admin ou manager du restaurant uniquement.
+   */
+  async getCategorySettings(restaurantId: string, actor: any) {
+    const restaurant = await this.assertCanManageTeam(restaurantId, actor);
+    const categories = await this.categoryModel
+      .find({ isActive: true })
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+    const overrides = this.categorySettingsMap(restaurant.categorySettings);
+    const hasOverrides = overrides.size > 0;
+
+    const data = categories
+      .map((category: any) => {
+        const override = overrides.get(String(category._id));
+        return {
+          _id: String(category._id),
+          name: category.name,
+          description: category.description,
+          image: category.image,
+          isActive: category.isActive !== false,
+          isVisible: override ? override.isVisible : true,
+          order: override
+            ? override.order
+            : hasOverrides
+              ? UNCONFIGURED_CATEGORY_ORDER + Number(category.order ?? 0)
+              : Number(category.order ?? 0),
+        };
+      })
+      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+
+    return { restaurantId: String(restaurant._id), categories: data };
+  }
+
+  /**
+   * Remplace les réglages de catégories du restaurant. L'ordre est normalisé
+   * (0..n-1) afin que les montées/descentes restent cohérentes.
+   */
+  async updateCategorySettings(
+    restaurantId: string,
+    actor: any,
+    dto: UpdateRestaurantCategorySettingsDto,
+  ) {
+    const restaurant = await this.assertCanManageTeam(restaurantId, actor);
+    const items = Array.isArray(dto?.categories) ? dto.categories : [];
+
+    const seen = new Set<string>();
+    for (const item of items) {
+      const id = String(item.categoryId);
+      if (seen.has(id)) {
+        throw new BadRequestException('Chaque catégorie ne peut être réglée qu’une seule fois');
+      }
+      seen.add(id);
+    }
+
+    const ids = Array.from(seen);
+    const found = await this.categoryModel.find({ _id: { $in: ids } }).select('_id').lean();
+    if (found.length !== ids.length) {
+      throw new BadRequestException('Une ou plusieurs catégories sont introuvables');
+    }
+
+    restaurant.categorySettings = items
+      .slice()
+      .sort((a, b) => Number(a.order) - Number(b.order))
+      .map((item, index) => ({
+        categoryId: new Types.ObjectId(item.categoryId),
+        isVisible: item.isVisible !== false,
+        order: index,
+      }));
+
+    await restaurant.save();
+    return this.getCategorySettings(restaurantId, actor);
   }
 
   async create(dto: CreateRestaurantDto) {

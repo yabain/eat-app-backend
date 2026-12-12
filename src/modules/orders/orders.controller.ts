@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -71,6 +71,25 @@ export class OrdersController {
   @ApiBadRequestResponse({ description: 'DTO invalide ou stock/indisponibilité (code : INSUFFICIENT_STOCK)' })
   @ApiForbiddenResponse({ description: 'Rôle non autorisé ou restaurant étranger (manager/employé)' })
   createOnSite(@Req() req: any, @Body() dto: CreateOnSiteOrderDto) { return this.service.createOnSite(req.user, dto); }
+
+  // Note : aucune @Roles — TOUT utilisateur authentifié (client yChat compris)
+  // peut commander sur place. Le guard JwtAuthGuard est déjà appliqué au niveau classe.
+  @HttpCode(201)
+  @Post('on-site/table')
+  @ApiOperation({
+    summary: 'Créer une commande sur place (yChat « Commander ») pour une table/siège',
+    description:
+      'Tout utilisateur authentifié (client compris). Aucun frais : 100 % du montant est reversé au restaurant. ' +
+      'Validée SANS paiement (paymentRequired: false, statut CONFIRMED) ; la table et le siège (position) sont portés ' +
+      'par la commande. À la création, le manager et les employés du restaurant sont notifiés avec le détail ' +
+      '(articles, quantités, prix, TOTAL) et le client reçoit une confirmation détaillée (email/WhatsApp) lui ' +
+      "indiquant qu'il sera servi d'ici peu.",
+  })
+  @ApiBody({ type: CreateOnSiteOrderDto })
+  @ApiCreatedResponse({ description: 'Commande sur place créée (sans paiement)', type: OrderResponseDto })
+  @ApiBadRequestResponse({ description: 'DTO invalide, stock/indisponibilité (code : INSUFFICIENT_STOCK), table ou position introuvable/inactive' })
+  @ApiForbiddenResponse({ description: 'Manager/employé tentant une commande pour un autre restaurant' })
+  createOnSiteTableOrder(@Req() req: any, @Body() dto: CreateOnSiteOrderDto) { return this.service.createOnSiteTableOrder(req.user, dto); }
   
   @Roles(UserRole.CLIENT)
   @UseGuards(RolesGuard)

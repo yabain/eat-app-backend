@@ -8,6 +8,8 @@ import { User, UserSchema } from '../../database/schemas/user.schema';
 import { Cart, CartSchema } from '../../database/schemas/cart.schema';
 import { Delivery, DeliverySchema } from '../../database/schemas/delivery.schema';
 import { Restaurant, RestaurantSchema } from '../../database/schemas/restaurant.schema';
+import { Table, TableSchema } from '../../database/schemas/table.schema';
+import { TablePosition, TablePositionSchema } from '../../database/schemas/table-position.schema';
 import {
   PromoCodeRedemption,
   PromoCodeRedemptionSchema,
@@ -31,6 +33,8 @@ import { PaymentsModule } from '../payments/payments.module';
       { name: Delivery.name, schema: DeliverySchema },
       { name: PromoCodeRedemption.name, schema: PromoCodeRedemptionSchema },
       { name: Restaurant.name, schema: RestaurantSchema },
+      { name: Table.name, schema: TableSchema },
+      { name: TablePosition.name, schema: TablePositionSchema },
     ]),
     NotificationsModule,
     MenuModule,

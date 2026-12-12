@@ -164,7 +164,7 @@ describe('ChatGateway — rooms par table + events', () => {
     const joinError = new Promise<any>((resolve) => client.once('join:error', resolve));
     const ack = await join(client, { tableId: 'not-a-mongoid' });
     expect(ack.ok).toBe(false);
-    expect(await joinError).toEqual({ tableId: 'not-a-mongoid' });
+    expect(await joinError).toEqual({ tableId: 'not-a-mongoid', code: 'INVALID_TABLE_ID' });
     client.disconnect();
   });
 
@@ -181,7 +181,7 @@ describe('ChatGateway — rooms par table + events', () => {
     const ack = await join(client, { tableId: OTHER_TABLE_ID });
     expect(ack.ok).toBe(false);
     expect(ack.error).toBeDefined();
-    expect(await joinError).toEqual({ tableId: OTHER_TABLE_ID });
+    expect(await joinError).toEqual({ tableId: OTHER_TABLE_ID, code: 'TABLE_INACTIVE' });
     client.disconnect();
   });
 
@@ -322,7 +322,7 @@ describe('ChatGateway — rooms par table + events', () => {
     const ack = await join(client, { tableId: TABLE_ID, avatarId: AVATAR_OTHER_TABLE_ID });
     expect(ack.ok).toBe(false);
     expect(ack.error).toBeDefined();
-    expect(await joinError).toEqual({ tableId: TABLE_ID });
+    expect(await joinError).toEqual({ tableId: TABLE_ID, code: 'AVATAR_INVALID' });
     client.disconnect();
   });
 

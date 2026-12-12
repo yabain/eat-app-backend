@@ -35,12 +35,34 @@ describe('MenuItem — canaux onSite/onDelivery', () => {
 describe('MenuService — propagation DTO et filtre canal', () => {
   let service: MenuService;
   let model: { create: jest.Mock; find: jest.Mock; countDocuments: jest.Mock };
-  let restaurantModel: { exists: jest.Mock };
+  let restaurantModel: { exists: jest.Mock; findById: jest.Mock; find: jest.Mock };
   let inventory: { normalizeAvailabilityForStock: (payload: any) => any };
+
+  /** Stubbe le restaurant chargé par `findPublicByRestaurant` avec ses réglages. */
+  function stubRestaurant(categorySettings: any[] = []) {
+    restaurantModel.findById = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: RESTAURANT_ID,
+          status: 'active',
+          categorySettings,
+        }),
+      }),
+    });
+  }
 
   beforeEach(() => {
     inventory = { normalizeAvailabilityForStock: (payload: any) => payload };
-    restaurantModel = { exists: jest.fn().mockResolvedValue({ _id: 'r1' }) };
+    restaurantModel = {
+      exists: jest.fn().mockResolvedValue({ _id: 'r1' }),
+      findById: jest.fn(),
+      find: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([]),
+        }),
+      }),
+    };
+    stubRestaurant();
     model = {
       create: jest.fn().mockImplementation(async (payload: any) => ({ _id: new Types.ObjectId(), ...payload })),
       find: jest.fn(),
@@ -147,6 +169,40 @@ describe('MenuService — propagation DTO et filtre canal', () => {
       // Symétrique de la branche true : item onSite=true exclu, champ absent inclus.
       expect(result.data.map((item: any) => item._id)).toEqual(['b', 'c']);
       expect(result.meta.total).toBe(2);
+    });
+
+    it('exclut les plats des catégories masquées pour le restaurant', async () => {
+      const hiddenCategoryId = new Types.ObjectId();
+      stubRestaurant([{ categoryId: hiddenCategoryId, isVisible: false, order: 0 }]);
+      model.find = stubFind(items);
+      model.countDocuments = jest.fn().mockResolvedValue(3);
+
+      await service.findPublicByRestaurant(String(RESTAURANT_ID), 1, 10, {});
+
+      expect(model.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          categoryId: { $nin: [hiddenCategoryId] },
+        }),
+      );
+    });
+
+    it('renvoie une liste vide si la catégorie demandée est masquée', async () => {
+      const hiddenCategoryId = new Types.ObjectId();
+      stubRestaurant([{ categoryId: hiddenCategoryId, isVisible: false, order: 0 }]);
+      model.find = stubFind(items);
+      model.countDocuments = jest.fn();
+
+      const result = await service.findPublicByRestaurant(
+        String(RESTAURANT_ID),
+        1,
+        10,
+        { categoryId: String(hiddenCategoryId) },
+      );
+
+      expect(result.data).toEqual([]);
+      expect(result.meta.total).toBe(0);
+      expect(model.find).not.toHaveBeenCalled();
+      expect(model.countDocuments).not.toHaveBeenCalled();
     });
   });
 });

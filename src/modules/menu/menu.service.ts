@@ -146,6 +146,15 @@ export class MenuService {
     return { $in: [value, new Types.ObjectId(value)] };
   }
 
+  /** Identifiants des catégories masquées pour un restaurant. */
+  private hiddenCategoryIds(
+    settings?: Array<{ categoryId?: any; isVisible?: boolean }> | null,
+  ): any[] {
+    return (settings || [])
+      .filter((setting) => setting?.categoryId && setting.isVisible === false)
+      .map((setting) => setting.categoryId);
+  }
+
   /**
    * Précondition de stock pour le compare-and-set : la valeur lue. Un document sans
    * champ `stock` (ancien enregistrement) vaut 0 et doit aussi correspondre.
@@ -161,8 +170,13 @@ export class MenuService {
     limit?: number,
     filters?: { q?: string; categoryId?: string; onSite?: string },
   ) {
-    const restaurant = await this.restaurantModel.exists({ _id: restaurantId, status: 'active' });
-    if (!restaurant) throw new NotFoundException('Restaurant not found');
+    const restaurant = await this.restaurantModel
+      .findById(restaurantId)
+      .select('_id status categorySettings')
+      .lean();
+    if (!restaurant || (restaurant as any).status !== 'active') {
+      throw new NotFoundException('Restaurant not found');
+    }
     const pagination = normalizePagination(page, limit);
     const qRegex = buildContainsRegex(filters?.q);
     const filter: any = {
@@ -177,7 +191,21 @@ export class MenuService {
     const onSite = parseBooleanQuery(filters?.onSite);
     if (onSite === true) filter.onSite = { $ne: false };
     else if (onSite === false) filter.onSite = { $ne: true };
-    if (filters?.categoryId) filter.categoryId = filters.categoryId;
+
+    const hiddenCategoryIds = this.hiddenCategoryIds((restaurant as any).categorySettings);
+    if (filters?.categoryId) {
+      // Une catégorie masquée pour ce restaurant ne doit jamais exposer ses plats,
+      // même si le client force l'identifiant dans la requête.
+      if (hiddenCategoryIds.some((id) => String(id) === String(filters.categoryId))) {
+        return {
+          data: [],
+          meta: buildPaginationMeta(pagination.page, pagination.limit, 0),
+        };
+      }
+      filter.categoryId = filters.categoryId;
+    } else if (hiddenCategoryIds.length) {
+      filter.categoryId = { $nin: hiddenCategoryIds };
+    }
     if (qRegex) {
       filter.$or = [{ name: qRegex }, { description: qRegex }];
     }
@@ -248,7 +276,7 @@ export class MenuService {
     const qRegex = buildContainsRegex(q);
     const activeRestaurants = await this.restaurantModel
       .find({ status: 'active' })
-      .select('_id')
+      .select('_id categorySettings')
       .lean();
     const activeRestaurantIds = activeRestaurants.map((r) => r._id);
 
@@ -261,6 +289,14 @@ export class MenuService {
       isActive: true,
       isAvailable: true,
     };
+    // Exclut les plats appartenant à une catégorie masquée pour leur restaurant.
+    const hiddenPairs = activeRestaurants.flatMap((restaurant: any) =>
+      this.hiddenCategoryIds(restaurant.categorySettings).map((categoryId) => ({
+        restaurantId: restaurant._id,
+        categoryId,
+      })),
+    );
+    if (hiddenPairs.length) filter.$nor = hiddenPairs;
     if (qRegex) {
       filter.$or = [{ name: qRegex }, { description: qRegex }];
     }
@@ -301,6 +337,21 @@ export class MenuService {
       .populate('categoryId');
     if (!item) throw new NotFoundException('Menu item not found');
     if ((item.restaurantId as any)?.status !== 'active') throw new NotFoundException('Menu item not found');
+
+    // Un plat d'une catégorie masquée pour ce restaurant ne doit pas être
+    // accessible directement (fiche produit, lien partagé, etc.).
+    const restaurantId = (item.restaurantId as any)?._id;
+    if (restaurantId) {
+      const restaurant = await this.restaurantModel
+        .findById(restaurantId)
+        .select('categorySettings')
+        .lean();
+      const categoryId = (item.categoryId as any)?._id || item.categoryId;
+      const hidden = this.hiddenCategoryIds((restaurant as any)?.categorySettings);
+      if (categoryId && hidden.some((id) => String(id) === String(categoryId))) {
+        throw new NotFoundException('Menu item not found');
+      }
+    }
     return item;
   }
 

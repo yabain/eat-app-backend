@@ -33,7 +33,7 @@ describe('RestaurantsService — fichiers média (A3)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     model = { findById: jest.fn(), findByIdAndUpdate: jest.fn() };
-    service = new RestaurantsService(model as any, {} as any);
+    service = new RestaurantsService(model as any, {} as any, {} as any);
   });
 
   it('updateMedia : un manager ne peut pas faire supprimer le logo d’un autre restaurant (403, aucun fichier supprimé)', async () => {
@@ -112,7 +112,7 @@ describe('RestaurantsService — projection publique (A2)', () => {
       aggregate: jest.fn().mockResolvedValue([]),
       countDocuments: jest.fn().mockResolvedValue(0),
     };
-    service = new RestaurantsService(model as any, {} as any);
+    service = new RestaurantsService(model as any, {} as any, {} as any);
   });
 
   it('la liste blanche exclut autoWithdrawal, managerId et les champs internes', () => {

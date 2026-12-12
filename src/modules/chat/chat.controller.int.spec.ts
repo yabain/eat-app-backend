@@ -33,6 +33,7 @@ describe('ChatController — intégration (supertest)', () => {
       findPositionByQrPublic: jest.fn(),
       findTableById: jest.fn(),
       createAvatar: jest.fn(),
+      claimAvatar: jest.fn(),
       listAvatars: jest.fn(),
       listAvatarsByRestaurant: jest.fn(),
       deleteAvatar: jest.fn(),
@@ -78,11 +79,31 @@ describe('ChatController — intégration (supertest)', () => {
       position: { _id: 'p1', tableId: String(TABLE_ID) },
       tableId: String(TABLE_ID),
       restaurantId: String(RESTAURANT_ID),
+      myAvatar: null,
+      myAvatars: [],
     });
     const res = await request(app.getHttpServer()).get('/chat/positions/by-qr/AbCdEfGh1234').expect(200);
     expect(res.body.tableId).toBe(String(TABLE_ID));
     expect(res.body.restaurantId).toBe(String(RESTAURANT_ID));
-    expect(service.findPositionByQr).toHaveBeenCalledWith('AbCdEfGh1234');
+    expect(res.body.myAvatar).toBeNull();
+    expect(res.body.myAvatars).toEqual([]);
+    expect(service.findPositionByQr).toHaveBeenCalledWith(clientUser, 'AbCdEfGh1234');
+  });
+
+  it('GET /chat/positions/by-qr/:idQr : myAvatar à ce siège OU myAvatars (avatar unique ailleurs) transmis tel quel', async () => {
+    currentUser = clientUser;
+    service.findPositionByQr.mockResolvedValue({
+      position: { _id: 'p1', tableId: String(TABLE_ID) },
+      tableId: String(TABLE_ID),
+      restaurantId: String(RESTAURANT_ID),
+      myAvatar: null,
+      myAvatars: [{ _id: 'a1', restaurantId: String(RESTAURANT_ID), positionId: 'p9' }],
+    });
+    const res = await request(app.getHttpServer()).get('/chat/positions/by-qr/AbCdEfGh1234').expect(200);
+    // Un seul avatar : soit à ce siège (myAvatar), soit ailleurs (myAvatars).
+    expect(res.body.myAvatar).toBeNull();
+    expect(res.body.myAvatars).toHaveLength(1);
+    expect(res.body.myAvatars[0]._id).toBe('a1');
   });
 
   it('GET /chat/positions/by-qr/:idQr : 404 quand le service lève NotFound', async () => {
@@ -175,12 +196,72 @@ describe('ChatController — intégration (supertest)', () => {
 
   it('POST /chat/avatars : 201, service appelé avec actor + dto', async () => {
     currentUser = clientUser;
-    service.createAvatar.mockResolvedValue({ _id: 'a1', pseudo: 'Jean237' });
+    service.createAvatar.mockResolvedValue({ avatar: { _id: 'a1', pseudo: 'Jean237' }, created: true });
     const res = await request(app.getHttpServer()).post('/chat/avatars').send(validAvatar).expect(201);
     expect(res.body.pseudo).toBe('Jean237');
     const [actor, dto] = service.createAvatar.mock.calls[0];
     expect(actor).toEqual(clientUser);
     expect(dto).toEqual(validAvatar);
+  });
+
+  it('POST /chat/avatars : 200 + projection owner quand l\'avatar existe déjà (même siège) ou est réassocié', async () => {
+    currentUser = clientUser;
+    service.createAvatar.mockResolvedValue({
+      avatar: { _id: 'a1', pseudo: 'Ancien', isPersistant: false, expiresAt: new Date() },
+      created: false,
+    });
+    const res = await request(app.getHttpServer()).post('/chat/avatars').send(validAvatar).expect(200);
+    expect(res.body.pseudo).toBe('Ancien');
+    expect(res.body).toHaveProperty('isPersistant', false);
+    expect(res.body).toHaveProperty('expiresAt');
+    // Un seul avatar par utilisateur : jamais de 201 sur un avatar réutilisé.
+    expect(service.createAvatar).toHaveBeenCalledWith(clientUser, validAvatar);
+  });
+
+  it('POST /chat/positions/:positionId/claim-avatar : 200 même vers un siège d\'un AUTRE restaurant (aucun 409)', async () => {
+    currentUser = clientUser;
+    const OTHER_RESTAURANT_ID = new Types.ObjectId();
+    service.claimAvatar.mockResolvedValue({
+      _id: 'a1',
+      pseudo: 'Jean237',
+      positionId: 'p1',
+      restaurantId: String(OTHER_RESTAURANT_ID),
+    });
+    const positionId = new Types.ObjectId().toString();
+    const avatarId = new Types.ObjectId().toString();
+    const res = await request(app.getHttpServer())
+      .post(`/chat/positions/${positionId}/claim-avatar`)
+      .send({ avatarId })
+      .expect(200);
+    expect(res.body.restaurantId).toBe(String(OTHER_RESTAURANT_ID));
+    expect(service.claimAvatar).toHaveBeenCalledWith(clientUser, positionId, avatarId);
+  });
+
+  it('POST /chat/positions/:positionId/claim-avatar : 200, actor + positionId + avatarId transmis', async () => {
+    currentUser = clientUser;
+    service.claimAvatar.mockResolvedValue({ _id: 'a1', pseudo: 'Jean237', positionId: 'p1' });
+    const positionId = new Types.ObjectId().toString();
+    const avatarId = new Types.ObjectId().toString();
+    const res = await request(app.getHttpServer())
+      .post(`/chat/positions/${positionId}/claim-avatar`)
+      .send({ avatarId })
+      .expect(200);
+    expect(res.body.positionId).toBe('p1');
+    expect(service.claimAvatar).toHaveBeenCalledWith(clientUser, positionId, avatarId);
+  });
+
+  it('POST /chat/positions/:positionId/claim-avatar : 400 avatarId absent ou non mongoId', async () => {
+    currentUser = clientUser;
+    const positionId = new Types.ObjectId().toString();
+    await request(app.getHttpServer())
+      .post(`/chat/positions/${positionId}/claim-avatar`)
+      .send({ avatarId: 'abc' })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post(`/chat/positions/${positionId}/claim-avatar`)
+      .send({})
+      .expect(400);
+    expect(service.claimAvatar).not.toHaveBeenCalled();
   });
 
   it('POST /chat/avatars : 400 pseudo non alphanumérique (espace, emoji)', async () => {

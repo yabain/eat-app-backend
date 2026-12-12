@@ -77,6 +77,8 @@ describe('OrdersService — commandes on-site', () => {
   let payments: any;
   let auditLogs: any;
   let restaurantModel: any;
+  let tableModel: any;
+  let positionModel: any;
   let session: any;
 
   function menuFindChain(docs: any[]) {
@@ -119,6 +121,8 @@ describe('OrdersService — commandes on-site', () => {
     restaurantModel = {
       findById: jest.fn(() => restaurantQuery({ status: 'active' })),
     };
+    tableModel = { findOne: jest.fn() };
+    positionModel = { findOne: jest.fn() };
 
     session = {
       startTransaction: jest.fn(),
@@ -148,6 +152,8 @@ describe('OrdersService — commandes on-site', () => {
       payments,
       auditLogs,
       restaurantModel,
+      tableModel,
+      positionModel,
     );
   });
 
@@ -310,6 +316,357 @@ describe('OrdersService — commandes on-site', () => {
       ).rejects.toBeInstanceOf(ForbiddenException);
 
       expect(orderModel.db.startSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createOnSiteTableOrder — commande sur place depuis yChat (tout utilisateur authentifié)', () => {
+    const clientActor = {
+      sub: new Types.ObjectId().toString(),
+      email: 'client@eat.cm',
+      role: UserRole.CLIENT,
+    };
+    const TABLE_ID = new Types.ObjectId();
+    const POSITION_ID = new Types.ObjectId();
+
+    function tableDoc(overrides: Record<string, any> = {}) {
+      return { _id: TABLE_ID, restaurantId: RESTAURANT_ID, label: 'Table 3', isActive: true, ...overrides };
+    }
+    function positionDoc(overrides: Record<string, any> = {}) {
+      return { _id: POSITION_ID, restaurantId: RESTAURANT_ID, tableId: TABLE_ID, label: 'Siège 1', isActive: true, ...overrides };
+    }
+
+    beforeEach(() => {
+      menuModel.find.mockReturnValue(menuFindChain([
+        menuDoc({ _id: ITEM_A, price: 1000 }),
+        menuDoc({ _id: ITEM_B, price: 500, packagingCost: 0 }),
+      ]));
+      // Mutation des objets partagés : le service garde la même référence.
+      notifications.sendRestaurantOrderConfirmed = jest.fn().mockResolvedValue(undefined);
+      notifications.sendOnSiteOrderConfirmed = jest.fn();
+      userModel.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue({ firstName: 'Client', lastName: 'Test', phone: '+237600000000' }),
+      });
+      userModel.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue([
+          { _id: new Types.ObjectId(), email: 'staff@resto.cm', phone: '+237699000000' },
+        ]),
+      });
+    });
+
+    it('client autorisé : commande CONFIRMED, paymentRequired false, tableId/positionId stockés, userId = client', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+
+      const order = await service.createOnSiteTableOrder(clientActor, makeDto({
+        tableId: String(TABLE_ID),
+        positionId: String(POSITION_ID),
+      }));
+
+      expect(order.orderType).toBe('on_site');
+      expect(order.orderStatus).toBe(OrderStatus.CONFIRMED);
+      expect(order.paymentStatus).toBe(PaymentStatus.PENDING);
+      expect(order.paymentRequired).toBe(false);
+      expect(String(order.userId)).toBe(clientActor.sub);
+      expect(String(order.restaurantId)).toBe(String(RESTAURANT_ID));
+      expect(String(order.tableId)).toBe(String(TABLE_ID));
+      expect(String(order.positionId)).toBe(String(POSITION_ID));
+      expect(order.tableLabel).toBe('Table 3');
+      expect(order.seatLabel).toBe('Siège 1');
+      expect(order.deliveryAddress).toBeUndefined();
+      expect(order.pricingSnapshot).toEqual({
+        itemsSubtotal: 2500,
+        packagingTotal: 0,
+        deliveryFee: 0,
+        platformFee: 0,
+        promoDiscount: 0,
+        paymentAmount: 2500,
+        grandTotal: 2500,
+        categorySystemFeeTotal: 0,
+        balanceDistributionVersion: 3,
+      });
+    });
+
+    it('stock réservé atomiquement dans la transaction', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+
+      await service.createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }));
+
+      expect(inventory.adjustStock.mock.calls).toEqual([
+        [ITEM_A, -2, session],
+        [ITEM_B, -1, session],
+      ]);
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      expect(session.endSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('personnel notifié une fois : articles, quantités, prix, total et paid=false', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+
+      await service.createOnSiteTableOrder(clientActor, makeDto({
+        tableId: String(TABLE_ID),
+        positionId: String(POSITION_ID),
+      }));
+
+      expect(notifications.sendRestaurantOrderConfirmed).toHaveBeenCalledTimes(1);
+      const [recipients, input] = notifications.sendRestaurantOrderConfirmed.mock.calls[0];
+      expect(recipients).toEqual([{ email: 'staff@resto.cm', phone: '+237699000000' }]);
+      expect(input).toEqual(expect.objectContaining({
+        orderNumber: expect.stringMatching(/^ORD-/),
+        clientName: 'Client Test',
+        clientPhone: '+237600000000',
+        tableLabel: 'Table 3',
+        seatLabel: 'Siège 1',
+        total: 2500,
+        paid: false,
+        items: expect.arrayContaining([
+          expect.objectContaining({ name: 'Poulet DG', quantity: 2, subtotal: 2000 }),
+          expect.objectContaining({ quantity: 1, subtotal: 500 }),
+        ]),
+      }));
+    });
+
+    it('client notifié avec le détail de la commande et l\'engagement « servi d\'ici peu »', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+      // `select()` sert à la fois à assertRestaurantOrderable (thenable +
+      // .session) et à la notification client (await direct).
+      restaurantModel.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockImplementation(() => {
+          const query: any = Promise.resolve({ status: 'active', name: 'Chez Flambel' });
+          query.session = jest.fn().mockResolvedValue({ status: 'active', name: 'Chez Flambel' });
+          return query;
+        }),
+      });
+
+      await service.createOnSiteTableOrder(clientActor, makeDto({
+        tableId: String(TABLE_ID),
+        positionId: String(POSITION_ID),
+      }));
+
+      expect(notifications.sendOnSiteOrderConfirmed).toHaveBeenCalledTimes(1);
+      const [email, phone, input] = notifications.sendOnSiteOrderConfirmed.mock.calls[0];
+      // Le mock client ne porte pas d'email : WhatsApp reste disponible.
+      expect(email).toBeUndefined();
+      expect(phone).toBe('+237600000000');
+      expect(input).toEqual(expect.objectContaining({
+        orderNumber: expect.stringMatching(/^ORD-/),
+        restaurantName: 'Chez Flambel',
+        tableLabel: 'Table 3',
+        seatLabel: 'Siège 1',
+        total: 2500,
+        items: expect.arrayContaining([
+          expect.objectContaining({ name: 'Poulet DG', quantity: 2, subtotal: 2000 }),
+          expect.objectContaining({ quantity: 1, subtotal: 500 }),
+        ]),
+      }));
+    });
+
+    it('client sans email ni téléphone → aucune notification client', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+      userModel.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue({ firstName: 'Client', lastName: 'Test' }),
+      });
+
+      await service.createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }));
+
+      expect(notifications.sendOnSiteOrderConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('audit journalisé en order.create_on_site_table avec tableId/positionId/paymentAmount', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+      positionModel.findOne.mockResolvedValue(positionDoc());
+
+      const order = await service.createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }));
+
+      expect(auditLogs.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'order.create_on_site_table',
+          actorId: clientActor.sub,
+          actorRole: UserRole.CLIENT,
+          resourceId: String(order._id),
+          metadata: expect.objectContaining({
+            paymentAmount: 2500,
+            tableId: String(TABLE_ID),
+            positionId: String(POSITION_ID),
+          }),
+        }),
+      );
+    });
+
+    it('position d\'un autre restaurant → 400, aucune transaction ni commande', async () => {
+      // Le filtre (restaurantId + isActive) ne matche rien pour ce restaurant.
+      positionModel.findOne.mockResolvedValue(null);
+
+      const error = await service
+        .createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }))
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(orderModel.db.startSession).not.toHaveBeenCalled();
+      expect(orderModel.create).not.toHaveBeenCalled();
+    });
+
+    it('position inactive → 400 (filtre isActive: true), aucune commande', async () => {
+      positionModel.findOne.mockResolvedValue(null);
+
+      const error = await service
+        .createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }))
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(orderModel.create).not.toHaveBeenCalled();
+    });
+
+    it('table de la position inactive/absente → 400, aucune commande', async () => {
+      positionModel.findOne.mockResolvedValue(positionDoc());
+      tableModel.findOne.mockResolvedValue(null);
+
+      const error = await service
+        .createOnSiteTableOrder(clientActor, makeDto({ positionId: String(POSITION_ID) }))
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(orderModel.create).not.toHaveBeenCalled();
+    });
+
+    it('tableId seul : positionId null, label de la Table utilisé, siège absent', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc({ label: 'Terrasse 1' }));
+
+      const order = await service.createOnSiteTableOrder(clientActor, makeDto({
+        tableLabel: 'Saisie libre',
+        tableId: String(TABLE_ID),
+      }));
+
+      expect(String(order.tableId)).toBe(String(TABLE_ID));
+      expect(order.positionId).toBeNull();
+      expect(order.tableLabel).toBe('Terrasse 1');
+      expect(order.seatLabel).toBeNull();
+    });
+
+    it('ni table ni position : commande créée sans indication de siège (tableLabel libre conservée)', async () => {
+      const order = await service.createOnSiteTableOrder(clientActor, makeDto());
+
+      expect(order.tableId).toBeNull();
+      expect(order.positionId).toBeNull();
+      expect(order.tableLabel).toBe('Table 3');
+      expect(order.orderStatus).toBe(OrderStatus.CONFIRMED);
+    });
+
+    it('manager cross-restaurant → 403 (même règle de scoping que createOnSite)', async () => {
+      await expect(
+        service.createOnSiteTableOrder(managerActor, { ...makeDto(), restaurantId: String(OTHER_RESTAURANT_ID) }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(orderModel.db.startSession).not.toHaveBeenCalled();
+    });
+
+    it('manager : restaurantId du DTO forcé à son propre restaurant', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+
+      await service.createOnSiteTableOrder(managerActor, makeDto({
+        restaurantId: managerActor.restaurantId,
+        tableId: String(TABLE_ID),
+      }));
+
+      expect(String(orderModel.create.mock.calls[0][0][0].restaurantId)).toBe(String(RESTAURANT_ID));
+    });
+
+    it('assertOrderingOpen appliqué (mêmes heures de service que la livraison)', async () => {
+      tableModel.findOne.mockResolvedValue(tableDoc());
+
+      await service.createOnSiteTableOrder(clientActor, makeDto());
+
+      expect(platformSettings.assertOrderingOpen).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('createOnSite (staff) — table/position optionnelles', () => {
+    beforeEach(() => {
+      menuModel.find.mockReturnValue(menuFindChain([
+        menuDoc({ _id: ITEM_A, price: 1000 }),
+        menuDoc({ _id: ITEM_B, price: 500, packagingCost: 0 }),
+      ]));
+    });
+
+    it('stocke tableId/positionId/seatLabel et le label de la Table quand fournis, flux paiement inchangé', async () => {
+      const TABLE_ID = new Types.ObjectId();
+      const POSITION_ID = new Types.ObjectId();
+      tableModel.findOne.mockResolvedValue({ _id: TABLE_ID, restaurantId: RESTAURANT_ID, label: 'Table 7', isActive: true });
+      positionModel.findOne.mockResolvedValue({ _id: POSITION_ID, restaurantId: RESTAURANT_ID, tableId: TABLE_ID, label: 'Siège 2', isActive: true });
+
+      await service.createOnSite(managerActor, makeDto({
+        tableLabel: 'Saisie libre',
+        tableId: String(TABLE_ID),
+        positionId: String(POSITION_ID),
+      }));
+
+      const created = orderModel.create.mock.calls[0][0][0];
+      expect(String(created.tableId)).toBe(String(TABLE_ID));
+      expect(String(created.positionId)).toBe(String(POSITION_ID));
+      expect(created.tableLabel).toBe('Table 7'); // le label de la Table prime
+      expect(created.seatLabel).toBe('Siège 2');
+      expect(created.paymentStatus).toBe(PaymentStatus.PENDING);
+      expect(created.orderStatus).toBe(OrderStatus.PENDING_PAYMENT);
+    });
+
+    it('sans tableId/positionId : tableLabel libre conservée, aucun lien table', async () => {
+      await service.createOnSite(managerActor, makeDto());
+
+      const created = orderModel.create.mock.calls[0][0][0];
+      expect(created.tableLabel).toBe('Table 3');
+      expect(created.tableId).toBeNull();
+      expect(created.positionId).toBeNull();
+    });
+  });
+
+  describe('updateStatus — garde paiement pour les commandes sans paiement', () => {
+    beforeEach(() => {
+      userModel.findById = jest.fn().mockResolvedValue(null);
+      deliveryModel.findOne = jest.fn().mockResolvedValue(null);
+    });
+
+    function confirmedOrder(overrides: Record<string, any> = {}) {
+      return {
+        _id: new Types.ObjectId(),
+        orderNumber: 'ORD-TABLE-1',
+        orderStatus: OrderStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PENDING,
+        paymentRequired: false,
+        restaurantId: RESTAURANT_ID,
+        userId: new Types.ObjectId(),
+        save: jest.fn().mockResolvedValue(undefined),
+        ...overrides,
+      };
+    }
+
+    it('CONFIRMED → PREPARING autorisé sans PAID quand paymentRequired === false', async () => {
+      const order = confirmedOrder();
+      orderModel.findById = jest.fn().mockResolvedValue(order);
+
+      const result = await service.updateStatus(
+        String(order._id),
+        { orderStatus: OrderStatus.PREPARING },
+        managerActor,
+      );
+
+      expect(result.orderStatus).toBe(OrderStatus.PREPARING);
+      expect(order.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('toujours bloqué sans PAID quand paymentRequired === true (défaut)', async () => {
+      const order = confirmedOrder({ paymentRequired: true });
+      orderModel.findById = jest.fn().mockResolvedValue(order);
+
+      const error = await service
+        .updateStatus(String(order._id), { orderStatus: OrderStatus.PREPARING }, managerActor)
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.message).toBe('La commande doit être payée avant de poursuivre sa préparation');
+      expect(order.save).not.toHaveBeenCalled();
     });
   });
 

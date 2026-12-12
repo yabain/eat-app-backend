@@ -52,6 +52,7 @@ function makeService(overrides: Record<string, any> = {}) {
     find: jest.fn().mockReturnValue({
       select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
     }),
+    updateMany: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
     deleteMany: jest.fn().mockResolvedValue({ deletedCount: 2 }),
   };
   const messageModel: any = {
@@ -67,6 +68,7 @@ function makeService(overrides: Record<string, any> = {}) {
     tableRemoved: jest.spyOn(realtime, 'emitTableRemoved'),
     tableDeactivated: jest.spyOn(realtime, 'emitTableDeactivated'),
     avatarLeft: jest.spyOn(realtime, 'emitAvatarLeft'),
+    avatarRemoved: jest.spyOn(realtime, 'emitAvatarRemoved'),
   };
 
   const service = new TablesService(
@@ -284,12 +286,20 @@ describe('TablesService — updateTable (table:deactivated)', () => {
 });
 
 describe('TablesService — deleteTable (cascade)', () => {
-  it('cascade : avatars + messages + positions supprimés, table ensuite, table:removed APRÈS la suppression DB', async () => {
+  it('cascade : avatars persistants détachés, non persistants + messages + positions supprimés, table ensuite, table:removed APRÈS la suppression DB', async () => {
     const { service, tableModel, avatarModel, messageModel, positionModel, emitSpies } = makeService();
     tableModel.findById = jest.fn().mockResolvedValue(table);
     const result = await service.deleteTable(manager, String(TABLE_ID));
 
-    expect(avatarModel.deleteMany).toHaveBeenCalledWith({ tableId: TABLE_ID });
+    // Persistants : détachés (restaurantId + avatar conservés), pas supprimés.
+    expect(avatarModel.updateMany).toHaveBeenCalledWith(
+      { tableId: TABLE_ID, isPersistant: true },
+      { $unset: { positionId: 1, tableId: 1 } },
+    );
+    expect(avatarModel.deleteMany).toHaveBeenCalledWith({
+      tableId: TABLE_ID,
+      isPersistant: { $ne: true },
+    });
     expect(messageModel.deleteMany).toHaveBeenCalledWith({ tableId: TABLE_ID });
     expect(positionModel.deleteMany).toHaveBeenCalledWith({ tableId: TABLE_ID });
     expect(tableModel.deleteOne).toHaveBeenCalledWith({ _id: TABLE_ID });
@@ -299,6 +309,18 @@ describe('TablesService — deleteTable (cascade)', () => {
     );
     expect(emitSpies.tableRemoved).toHaveBeenCalledWith(String(TABLE_ID));
     expect(result).toEqual({ deleted: true });
+  });
+
+  it('avatars persistants de la table : jamais supprimés, détachés avant la suppression de la table', async () => {
+    const { service, tableModel, avatarModel } = makeService();
+    tableModel.findById = jest.fn().mockResolvedValue(table);
+    await service.deleteTable(manager, String(TABLE_ID));
+    expect(avatarModel.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tableModel.deleteOne.mock.invocationCallOrder[0],
+    );
+    // Le deleteMany ne peut pas atteindre un persistant.
+    const deleteFilter = avatarModel.deleteMany.mock.calls[0][0];
+    expect(deleteFilter.isPersistant).toEqual({ $ne: true });
   });
 
   it('audit log enregistré (action destructive)', async () => {
@@ -531,32 +553,43 @@ describe('TablesService — updatePosition', () => {
   });
 });
 
-describe('TablesService — deletePosition (cascade)', () => {
-  it('cascade : avatars (y compris persistants) → leurs messages → avatar:left émis pour chaque avatar', async () => {
+describe('TablesService — deletePosition (cascade + détachement)', () => {
+  it('cascade : non persistants supprimés avec leurs messages ; persistants détachés et conservés ; avatar:removed émis pour chaque avatar', async () => {
     const { service, tableModel, positionModel, avatarModel, messageModel, emitSpies, auditLogs } = makeService();
     tableModel.findById = jest.fn().mockResolvedValue(table);
     positionModel.findById = jest.fn().mockResolvedValue({ _id: POSITION_ID, tableId: TABLE_ID, label: 'Siège 1' });
     avatarModel.find = jest.fn().mockReturnValue({
       select: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue([{ _id: AVATAR_ID }, { _id: AVATAR_2_ID }]),
+        lean: jest.fn().mockResolvedValue([
+          { _id: AVATAR_ID, isPersistant: false },
+          { _id: AVATAR_2_ID, isPersistant: true },
+        ]),
       }),
     });
 
     const result = await service.deletePosition(manager, String(TABLE_ID), String(POSITION_ID));
 
-    // Messages des avatars (from ET to) — pas les messages de groupe de la table entière.
+    // Messages : uniquement ceux des avatars NON persistants (from ET to).
     expect(messageModel.deleteMany).toHaveBeenCalledWith({
-      $or: [{ fromAvatarId: { $in: [AVATAR_ID, AVATAR_2_ID] } }, { toAvatarId: { $in: [AVATAR_ID, AVATAR_2_ID] } }],
+      $or: [{ fromAvatarId: { $in: [AVATAR_ID] } }, { toAvatarId: { $in: [AVATAR_ID] } }],
     });
-    expect(avatarModel.deleteMany).toHaveBeenCalledWith({ positionId: POSITION_ID });
+    expect(avatarModel.deleteMany).toHaveBeenCalledWith({
+      _id: { $in: [AVATAR_ID] },
+      isPersistant: { $ne: true },
+    });
+    // Persistant : détaché, ni supprimé ni messages purgés.
+    expect(avatarModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: [AVATAR_2_ID] }, isPersistant: true },
+      { $unset: { positionId: 1, tableId: 1 } },
+    );
     expect(positionModel.deleteOne).toHaveBeenCalledWith({ _id: POSITION_ID });
     // Les autres positions de la table continuent le chat de groupe : la
     // suppression ne touche JAMAIS messageModel.deleteMany({ tableId }).
-    expect(emitSpies.avatarLeft).toHaveBeenCalledTimes(2);
-    expect(emitSpies.avatarLeft).toHaveBeenCalledWith(String(TABLE_ID), String(AVATAR_ID));
-    expect(emitSpies.avatarLeft).toHaveBeenCalledWith(String(TABLE_ID), String(AVATAR_2_ID));
+    expect(emitSpies.avatarRemoved).toHaveBeenCalledTimes(2);
+    expect(emitSpies.avatarRemoved).toHaveBeenCalledWith(String(TABLE_ID), String(AVATAR_ID));
+    expect(emitSpies.avatarRemoved).toHaveBeenCalledWith(String(TABLE_ID), String(AVATAR_2_ID));
     // Émissions APRÈS la suppression DB.
-    expect(emitSpies.avatarLeft.mock.invocationCallOrder[0]).toBeGreaterThan(
+    expect(emitSpies.avatarRemoved.mock.invocationCallOrder[0]).toBeGreaterThan(
       positionModel.deleteOne.mock.invocationCallOrder[0],
     );
     expect(auditLogs.record).toHaveBeenCalledWith(
@@ -564,12 +597,13 @@ describe('TablesService — deletePosition (cascade)', () => {
         action: 'table_position.deleted',
         resourceType: 'TablePosition',
         resourceId: String(POSITION_ID),
+        metadata: expect.objectContaining({ avatarsDeleted: 1, avatarsDetached: 1, messagesDeleted: 5 }),
       }),
     );
-    expect(result).toEqual({ deleted: true, avatarsDeleted: 2, messagesDeleted: 5 });
+    expect(result).toEqual({ deleted: true, avatarsDeleted: 1, avatarsDetached: 1, messagesDeleted: 5 });
   });
 
-  it('position sans avatar : pas de suppression de messages', async () => {
+  it('position sans avatar : pas de suppression de messages ni de détachement', async () => {
     const { service, tableModel, positionModel, avatarModel, messageModel } = makeService();
     tableModel.findById = jest.fn().mockResolvedValue(table);
     positionModel.findById = jest.fn().mockResolvedValue({ _id: POSITION_ID, tableId: TABLE_ID });
@@ -578,7 +612,8 @@ describe('TablesService — deletePosition (cascade)', () => {
     });
     await service.deletePosition(manager, String(TABLE_ID), String(POSITION_ID));
     expect(messageModel.deleteMany).not.toHaveBeenCalled();
-    expect(avatarModel.deleteMany).toHaveBeenCalledWith({ positionId: POSITION_ID });
+    expect(avatarModel.deleteMany).not.toHaveBeenCalled();
+    expect(avatarModel.updateMany).not.toHaveBeenCalled();
     expect(positionModel.deleteOne).toHaveBeenCalledWith({ _id: POSITION_ID });
   });
 
@@ -590,6 +625,7 @@ describe('TablesService — deletePosition (cascade)', () => {
       NotFoundException,
     );
     expect(avatarModel.deleteMany).not.toHaveBeenCalled();
+    expect(avatarModel.updateMany).not.toHaveBeenCalled();
     expect(positionModel.deleteOne).not.toHaveBeenCalled();
   });
 });

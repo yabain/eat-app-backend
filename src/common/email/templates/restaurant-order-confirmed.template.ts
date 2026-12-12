@@ -14,19 +14,25 @@ export function restaurantOrderConfirmedTemplate(input: {
   address?: string;
   total?: number;
   items?: RestaurantOrderConfirmedItem[];
+  paid?: boolean;
+  tableLabel?: string;
+  seatLabel?: string;
   orderUrl?: string;
 }): MailTemplate {
   const items = (input.items || [])
     .map((item) => `${item.quantity} x ${item.name} (${item.subtotal} XAF)`)
     .join('\n');
+  const paid = input.paid !== false;
 
   return {
-    subject: `Nouvelle commande payée - ${input.orderNumber}`,
+    subject: `${paid ? 'Nouvelle commande payée' : 'Nouvelle commande sur place'} - ${input.orderNumber}`,
     html: renderMailLayout({
       preview: `La commande ${input.orderNumber} vient d'être confirmée.`,
       eyebrow: 'Restaurant',
-      title: 'Nouvelle commande payée',
-      intro: 'Un paiement client vient d’être confirmé. La commande peut maintenant être traitée par le restaurant.',
+      title: paid ? 'Nouvelle commande payée' : 'Nouvelle commande sur place',
+      intro: paid
+        ? 'Un paiement client vient d’être confirmé. La commande peut maintenant être traitée par le restaurant.'
+        : 'Une commande sur place vient d’être validée sans paiement. La commande peut maintenant être traitée par le restaurant.',
       body: items ? `Articles:\n${items}` : undefined,
       details: [
         { label: 'Numéro de commande', value: input.orderNumber },
@@ -34,7 +40,9 @@ export function restaurantOrderConfirmedTemplate(input: {
         { label: 'Client', value: input.clientName },
         { label: 'Téléphone client', value: input.clientPhone },
         { label: 'Adresse', value: input.address },
-        // { label: 'Total', value: input.total !== undefined ? `${input.total} XAF` : undefined },
+        { label: 'Table', value: input.tableLabel },
+        { label: 'Siège', value: input.seatLabel },
+        { label: 'Total', value: input.total !== undefined ? `${input.total} XAF` : undefined },
       ],
       cta: input.orderUrl ? { label: 'Voir la commande', url: input.orderUrl } : undefined,
       note: 'Merci de confirmer rapidement la commande et de démarrer la préparation.',

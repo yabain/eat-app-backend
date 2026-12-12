@@ -73,6 +73,41 @@ export function restaurantOrderConfirmedWhatsappTemplate(input: {
   address?: string;
   total?: number;
   items?: OrderItem[];
+  paid?: boolean;
+  tableLabel?: string;
+  seatLabel?: string;
+  orderUrl?: string;
+}) {
+  const items = (input.items || [])
+    .map((item) => `- ${item.quantity} x ${item.name} (${money(item.subtotal)})`)
+    .join('\n');
+  const paid = input.paid !== false;
+
+  return lines([
+    paid ? '*Nouvelle commande payée*' : '*Nouvelle commande sur place*',
+    '\n',
+    `Commande: *${input.orderNumber}*`,
+    input.restaurantName ? `Restaurant: *${input.restaurantName}*` : undefined,
+    input.clientName ? `Client: *${input.clientName}*` : undefined,
+    input.clientPhone ? `Téléphone client: *${input.clientPhone}*` : undefined,
+    input.address ? `Adresse: _${input.address}_` : undefined,
+    input.tableLabel ? `Table: _${input.tableLabel}_` : undefined,
+    input.seatLabel ? `Siège: _${input.seatLabel}_` : undefined,
+    input.total !== undefined ? `Total: *${money(input.total)}*` : undefined,
+    items ? `\nArticles:\n${items}` : undefined,
+    '\n',
+    '`Merci de confirmer rapidement la commande et de démarrer la préparation.`',
+    link('Voir la commande:', input.orderUrl),
+  ]);
+}
+
+export function onSiteOrderConfirmedWhatsappTemplate(input: {
+  orderNumber: string;
+  restaurantName?: string;
+  tableLabel?: string;
+  seatLabel?: string;
+  total?: number;
+  items?: OrderItem[];
   orderUrl?: string;
 }) {
   const items = (input.items || [])
@@ -80,18 +115,16 @@ export function restaurantOrderConfirmedWhatsappTemplate(input: {
     .join('\n');
 
   return lines([
-    '*Nouvelle commande payée*',
+    '*Commande confirmée*',
     '\n',
-    `Commande: *${input.orderNumber}*`,
-    input.restaurantName ? `Restaurant: *${input.restaurantName}*` : undefined,
-    input.clientName ? `Client: *${input.clientName}*` : undefined,
-    input.clientPhone ? `Téléphone client: *${input.clientPhone}*` : undefined,
-    input.address ? `Adresse: _${input.address}_` : undefined,
-    // input.total !== undefined ? `Total: *${money(input.total)}*` : undefined,
+    `Votre commande _${input.orderNumber}_${input.restaurantName ? ` chez *${input.restaurantName}*` : ''} a bien été enregistrée.`,
+    input.tableLabel ? `Table: _${input.tableLabel}_` : undefined,
+    input.seatLabel ? `Siège: _${input.seatLabel}_` : undefined,
+    input.total !== undefined ? `Total: *${money(input.total)}*` : undefined,
     items ? `\nArticles:\n${items}` : undefined,
     '\n',
-    '`Merci de confirmer rapidement la commande et de démarrer la préparation.`',
-    link('Voir la commande:', input.orderUrl),
+    "`Vous serez servi d'ici peu. Bon appétit !`",
+    link('Suivre ma commande:', input.orderUrl),
   ]);
 }
 

@@ -5,6 +5,7 @@ import {
   accountCreatedTemplate,
   deliveryAssignedTemplate,
   menuItemAvailableTemplate,
+  onSiteOrderConfirmedTemplate,
   orderConfirmedTemplate,
   orderDeliveredTemplate,
   orderStatusChangedTemplate,
@@ -22,6 +23,7 @@ import {
   deliveryStartedWhatsappTemplate,
   deliveryStartReminderWhatsappTemplate,
   menuItemAvailableWhatsappTemplate,
+  onSiteOrderConfirmedWhatsappTemplate,
   orderConfirmedWhatsappTemplate,
   orderDeliveredWhatsappTemplate,
   orderStatusChangedWhatsappTemplate,
@@ -121,6 +123,10 @@ export class NotificationsService {
       address: order.address,
       total: order.total,
       items: order.items,
+      // Paiement requis absent (commandes payées historiques) → libellés payés.
+      paid: order.paid !== false,
+      tableLabel: order.tableLabel,
+      seatLabel: order.seatLabel,
       orderUrl: this.buildOpsOrderUrl(order.orderId),
     };
     const template = restaurantOrderConfirmedTemplate(input);
@@ -133,6 +139,34 @@ export class NotificationsService {
       ]),
     ));
     this.logger.log(`Notify restaurant staff order ${order.orderNumber} to ${contacts.map((c) => maskRecipient(c.email || c.phone)).join(', ')}`);
+  }
+
+  /**
+   * Confirmation CLIENT d'une commande sur place validée sans paiement
+   * (yChat « Commander ») : détail de la commande + table/siège + total +
+   * engagement de service « d'ici peu ». Email et WhatsApp si disponibles.
+   */
+  sendOnSiteOrderConfirmed(
+    email: string | undefined,
+    phone: string | undefined,
+    order: {
+      orderNumber: string;
+      restaurantName?: string;
+      tableLabel?: string;
+      seatLabel?: string;
+      total?: number;
+      items?: Array<{ name: string; quantity: number; subtotal: number }>;
+    },
+  ) {
+    const input = {
+      ...order,
+      orderUrl: this.buildOrderUrl(order.orderNumber),
+    };
+    this.dispatch(`on_site_order_confirmed:${order.orderNumber}`, () => Promise.all([
+      this.notifyEmail('on_site_order_confirmed', email, onSiteOrderConfirmedTemplate(input)),
+      this.notifyWhatsapp('on_site_order_confirmed', phone, onSiteOrderConfirmedWhatsappTemplate(input)),
+    ]));
+    this.logger.log(`Notify on-site order ${order.orderNumber} to client ${maskRecipient(email || phone)}`);
   }
 
   async sendDeliveryAssigned(email: string | undefined, phone: string | undefined, order: any) {

@@ -56,6 +56,88 @@ describe('NotificationsService — journal et relance des notifications', () => 
     jest.clearAllMocks();
   });
 
+  it('sendRestaurantOrderConfirmed paid=false : libellés « sur place », TOTAL et table/siège sur les deux canaux', async () => {
+    const { service, sendMail, sendText, model } = buildHarness();
+
+    await service.sendRestaurantOrderConfirmed(
+      [{ email: EMAIL, phone: PHONE }],
+      {
+        orderId: 'order-1',
+        orderNumber: 'ORD-TABLE-1',
+        restaurantName: 'Chez Flambel',
+        clientName: 'Jean Dupont',
+        clientPhone: PHONE,
+        tableLabel: 'Table 3',
+        seatLabel: 'Siège 1',
+        total: 2500,
+        items: [{ name: 'Poulet DG', quantity: 2, subtotal: 2000 }],
+        paid: false,
+      },
+    );
+    await flush();
+
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(sendText.mock.calls[0][1]).toContain('*Nouvelle commande sur place*');
+    expect(sendText.mock.calls[0][1]).toContain(`Total: *${Number(2500).toLocaleString('fr-FR')} XAF*`);
+    expect(sendText.mock.calls[0][1]).toContain('Table: _Table 3_');
+    expect(sendText.mock.calls[0][1]).toContain('Siège: _Siège 1_');
+
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail.mock.calls[0][0].subject).toBe('Nouvelle commande sur place - ORD-TABLE-1');
+    expect(model.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('sendRestaurantOrderConfirmed sans paid : libellés payés conservés (rétrocompatibilité)', async () => {
+    const { service, sendText } = buildHarness();
+
+    await service.sendRestaurantOrderConfirmed(
+      [{ email: EMAIL, phone: PHONE }],
+      {
+        orderId: 'order-2',
+        orderNumber: 'ORD-2',
+        restaurantName: 'Chez Flambel',
+        total: 1000,
+        items: [{ name: 'Poulet DG', quantity: 1, subtotal: 1000 }],
+      },
+    );
+    await flush();
+
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(sendText.mock.calls[0][1]).toContain('*Nouvelle commande payée*');
+    expect(sendText.mock.calls[0][1]).not.toContain('*Nouvelle commande sur place*');
+  });
+
+  it('sendOnSiteOrderConfirmed : détail, table/siège et « servi d\'ici peu » sur les deux canaux', async () => {
+    const { service, sendMail, sendText, model } = buildHarness();
+
+    service.sendOnSiteOrderConfirmed(EMAIL, PHONE, {
+      orderNumber: 'ORD-ONSITE-1',
+      restaurantName: 'Chez Flambel',
+      tableLabel: 'Table 3',
+      seatLabel: 'Siège 1',
+      total: 2500,
+      items: [{ name: 'Poulet DG', quantity: 2, subtotal: 2000 }],
+    });
+    await flush();
+
+    expect(sendText).toHaveBeenCalledTimes(1);
+    const text = sendText.mock.calls[0][1];
+    expect(text).toContain('*Commande confirmée*');
+    expect(text).toContain('Table: _Table 3_');
+    expect(text).toContain('Siège: _Siège 1_');
+    expect(text).toContain('2 x Poulet DG');
+    expect(text).toContain("Vous serez servi d'ici peu.");
+
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail.mock.calls[0][0].subject).toBe('Commande sur place confirmée - ORD-ONSITE-1');
+    expect(sendMail.mock.calls[0][0].html).toContain('Vous serez servi d’ici peu.');
+
+    const entries = recorded(model);
+    expect(entries).toHaveLength(2);
+    expect(entries.every((entry) => entry.label === 'on_site_order_confirmed')).toBe(true);
+    expect(entries.every((entry) => entry.status === NotificationDeliveryStatus.SENT)).toBe(true);
+  });
+
   it('records one "sent" entry per channel on success and schedules no retry', async () => {
     const { service, sendMail, sendText, model } = buildHarness();
 

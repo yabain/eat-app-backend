@@ -139,14 +139,16 @@ export class TablesService {
 
   /**
    * Suppression d'une table — CASCADE (ordre §7 du plan) :
-   * 1. avatars de la table (toutes positions, y compris persistants) ;
-   * 2. messages de la table (groupe + privés) ;
-   * 3. positions de la table ;
-   * 4. la table ;
-   * 5. émission `table:removed` à la room `table:<id>` APRÈS la suppression
+   * 1. avatars PERSISTANTS de la table : DÉTACHÉS (positionId + tableId
+   *    retirés, restaurantId et l'avatar conservés) ;
+   * 2. avatars non persistants de la table : supprimés ;
+   * 3. messages de la table (groupe + privés) ;
+   * 4. positions de la table ;
+   * 5. la table ;
+   * 6. émission `table:removed` à la room `table:<id>` APRÈS la suppression
    *    DB (les clients yChat se déconnectent/redirigent d'eux-mêmes — pas
    *    d'`avatar:removed` par avatar : la room est vidée par l'event unique) ;
-   * 6. audit log (action destructive).
+   * 7. audit log (action destructive).
    */
   async deleteTable(actor: JwtPayload, id: string) {
     this.assertValidObjectId(id, 'id');
@@ -155,8 +157,14 @@ export class TablesService {
     this.assertRestaurantScope(actor, table.restaurantId);
 
     const tableId = String(table._id);
-    const [avatars, messages, positions] = await Promise.all([
-      this.avatarModel.deleteMany({ tableId: table._id }),
+    // Détachement AVANT suppression : un avatar persistant survit à la table
+    // (reclaim possible sur une autre table du même restaurant).
+    const [detached, avatars, messages, positions] = await Promise.all([
+      this.avatarModel.updateMany(
+        { tableId: table._id, isPersistant: true },
+        { $unset: { positionId: 1, tableId: 1 } },
+      ),
+      this.avatarModel.deleteMany({ tableId: table._id, isPersistant: { $ne: true } }),
       this.messageModel.deleteMany({ tableId: table._id }),
       this.positionModel.deleteMany({ tableId: table._id }),
     ]);
@@ -176,6 +184,7 @@ export class TablesService {
         restaurantId: String(table.restaurantId),
         positionsDeleted: positions.deletedCount || 0,
         avatarsDeleted: avatars.deletedCount || 0,
+        avatarsDetached: detached.modifiedCount || 0,
         messagesDeleted: messages.deletedCount || 0,
       },
     });
@@ -254,12 +263,14 @@ export class TablesService {
 
   /**
    * Suppression d'une position (siège) — CASCADE (ordre §7 du plan) :
-   * 1. avatars de la position (y compris persistants) ;
-   * 2. leurs messages (fromAvatarId OU toAvatarId ∈ avatars) ;
+   * 1. avatars PERSISTANTS de la position : DÉTACHÉS (positionId + tableId
+   *    retirés, restaurantId et l'avatar conservés) ;
+   * 2. avatars non persistants de la position : supprimés avec leurs messages
+   *    (fromAvatarId OU toAvatarId ∈ avatars) ;
    * 3. la position ;
-   * 4. émission `avatar:removed` pour chaque avatar supprimé, APRÈS la
-   *    suppression DB — les autres positions de la table continuent le chat
-   *    de groupe (les messages de groupe de la table restent) ;
+   * 4. émission `avatar:removed` pour chaque avatar concerné (supprimé ou
+   *    détaché), APRÈS la suppression DB — les autres positions de la table
+   *    continuent le chat de groupe (les messages de groupe restent) ;
    * 5. audit log (action destructive).
    */
   async deletePosition(actor: JwtPayload, tableId: string, id: string) {
@@ -274,16 +285,31 @@ export class TablesService {
       throw new NotFoundException('Position introuvable');
     }
 
-    const avatars = await this.avatarModel.find({ positionId: position._id }).select('_id').lean();
+    const avatars = await this.avatarModel
+      .find({ positionId: position._id })
+      .select('_id isPersistant')
+      .lean();
+    const ephemeral = avatars.filter((avatar: any) => !avatar.isPersistant).map((avatar: any) => avatar._id);
+    const persistent = avatars.filter((avatar: any) => avatar.isPersistant).map((avatar: any) => avatar._id);
     const avatarIds = avatars.map((avatar: any) => avatar._id);
+
     let messagesDeleted = 0;
-    if (avatarIds.length) {
+    if (ephemeral.length) {
       const messages = await this.messageModel.deleteMany({
-        $or: [{ fromAvatarId: { $in: avatarIds } }, { toAvatarId: { $in: avatarIds } }],
+        $or: [{ fromAvatarId: { $in: ephemeral } }, { toAvatarId: { $in: ephemeral } }],
       });
       messagesDeleted = messages.deletedCount || 0;
+      await this.avatarModel.deleteMany({ _id: { $in: ephemeral }, isPersistant: { $ne: true } });
     }
-    await this.avatarModel.deleteMany({ positionId: position._id });
+    // Persistants : détachés, jamais supprimés (avatar + messages conservés).
+    let avatarsDetached = 0;
+    if (persistent.length) {
+      const detached = await this.avatarModel.updateMany(
+        { _id: { $in: persistent }, isPersistant: true },
+        { $unset: { positionId: 1, tableId: 1 } },
+      );
+      avatarsDetached = detached.modifiedCount || 0;
+    }
     await this.positionModel.deleteOne({ _id: position._id });
 
     for (const avatarId of avatarIds) {
@@ -301,11 +327,12 @@ export class TablesService {
       metadata: {
         tableId: String(table._id),
         restaurantId: String(table.restaurantId),
-        avatarsDeleted: avatarIds.length,
+        avatarsDeleted: ephemeral.length,
+        avatarsDetached,
         messagesDeleted,
       },
     });
-    return { deleted: true, avatarsDeleted: avatarIds.length, messagesDeleted };
+    return { deleted: true, avatarsDeleted: ephemeral.length, avatarsDetached, messagesDeleted };
   }
 
   async positionQr(actor: JwtPayload, tableId: string, id: string) {

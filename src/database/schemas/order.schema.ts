@@ -59,8 +59,20 @@ export class Order {
   @Prop({ enum: Object.values(OrderStatus), default: OrderStatus.PENDING_PAYMENT })
   orderStatus: string;
   @Prop() notes?: string;
-  /** Étiquette de table saisie par le personnel (ex. "Table 3"). Phase 2 : positionId. */
+  /** Étiquette de table (ex. "Table 3") — saisie libre ou label de la Table référencée. */
   @Prop() tableLabel?: string;
+  /** Table référencée (commande on-site au comptoir ou depuis yChat). */
+  @Prop({ type: Types.ObjectId, ref: 'Table', default: null }) tableId?: Types.ObjectId | null;
+  /** Position/siège référencé (commande on-site depuis yChat). */
+  @Prop({ type: Types.ObjectId, ref: 'TablePosition', default: null }) positionId?: Types.ObjectId | null;
+  /** Label du siège (position) au moment de la commande — snapshot libre. */
+  @Prop() seatLabel?: string;
+  /**
+   * Paiement requis pour valider la commande. `false` = commande sur place
+   * validée SANS paiement (statut directement CONFIRMED, le staff est notifié).
+   * Défaut `true` : les commandes delivery/comptoir gardent le flux payé.
+   */
+  @Prop({ default: true }) paymentRequired?: boolean;
   @Prop({ type: Types.ObjectId, ref: 'User', default: null }) assignedDriverId?: Types.ObjectId;
   @Prop() outForDeliveryAt?: Date;
   @Prop() paymentConfirmedAt?: Date;

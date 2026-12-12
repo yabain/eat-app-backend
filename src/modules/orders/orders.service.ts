@@ -12,6 +12,8 @@ import { User, UserDocument } from '../../database/schemas/user.schema';
 import { Cart, CartDocument } from '../../database/schemas/cart.schema';
 import { Delivery, DeliveryDocument } from '../../database/schemas/delivery.schema';
 import { Restaurant, RestaurantDocument } from '../../database/schemas/restaurant.schema';
+import { Table, TableDocument } from '../../database/schemas/table.schema';
+import { TablePosition, TablePositionDocument } from '../../database/schemas/table-position.schema';
 import { PreviewOrderDto } from './dto/preview-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { CheckoutFromCartDto } from './dto/checkout-from-cart.dto';
@@ -57,6 +59,8 @@ export class OrdersService {
     private payments: PaymentsService,
     private auditLogs: AuditLogsService,
     @InjectModel(Restaurant.name) private restaurantModel: Model<RestaurantDocument>,
+    @InjectModel(Table.name) private tableModel: Model<TableDocument>,
+    @InjectModel(TablePosition.name) private positionModel: Model<TablePositionDocument>,
   ) {}
 
   /** Une commande doit contenir au moins un article (défense en profondeur). */
@@ -565,6 +569,10 @@ export class OrdersService {
     // Mêmes heures de service que la livraison (assertOrderingOpen).
     await this.platformSettings.assertOrderingOpen();
 
+    // Table/position optionnelles : si fournies, validées et utilisées pour
+    // étiqueter la commande (le label de la Table prime sur la saisie libre).
+    const seat = await this.resolveTableSeat(restaurantId, dto);
+
     const session = await this.orderModel.db.startSession();
     try {
       session.startTransaction();
@@ -580,7 +588,10 @@ export class OrdersService {
             items: result.items,
             pricingSnapshot: result.pricingSnapshot,
             orderType: 'on_site',
-            tableLabel: dto.tableLabel,
+            tableLabel: seat?.tableLabel || dto.tableLabel,
+            tableId: seat?.tableId || null,
+            positionId: seat?.positionId || null,
+            seatLabel: seat?.seatLabel || null,
             paymentStatus: PaymentStatus.PENDING,
             orderStatus: OrderStatus.PENDING_PAYMENT,
             notes: dto.notes,
@@ -602,6 +613,8 @@ export class OrdersService {
           restaurantId: String((order as any).restaurantId),
           itemCount: (order as any).items?.length,
           tableLabel: dto.tableLabel,
+          tableId: seat?.tableId ? String(seat.tableId) : undefined,
+          positionId: seat?.positionId ? String(seat.positionId) : undefined,
         },
         method: 'POST',
         path: '/orders/on-site',
@@ -614,6 +627,230 @@ export class OrdersService {
     } finally {
       await session.endSession();
     }
+  }
+
+  /**
+   * Résolution table / position (siège) pour une commande sur place. Si une
+   * `positionId` est fournie, la position doit être active et appartenir au
+   * restaurant, et sa table parente active aussi. Si seule `tableId` est
+   * fournie, la table doit être active et du bon restaurant. Le label de la
+   * Table prime sur la saisie libre `tableLabel`. Renvoie `null` si ni table
+   * ni position n'est fournie. Ne journalise aucune donnée sensible.
+   */
+  private async resolveTableSeat(
+    restaurantId: string,
+    dto: { tableId?: string; positionId?: string; tableLabel?: string },
+  ) {
+    if (dto.positionId) {
+      const position = await this.positionModel.findOne({
+        _id: dto.positionId,
+        restaurantId,
+        isActive: true,
+      });
+      if (!position) {
+        throw new BadRequestException('Position de table introuvable ou inactive pour ce restaurant');
+      }
+      const table = await this.tableModel.findOne({
+        _id: position.tableId,
+        restaurantId,
+        isActive: true,
+      });
+      if (!table) {
+        throw new BadRequestException('Table introuvable ou inactive pour ce restaurant');
+      }
+      return {
+        tableId: table._id,
+        positionId: position._id,
+        tableLabel: table.label || dto.tableLabel,
+        seatLabel: position.label || null,
+      };
+    }
+    if (dto.tableId) {
+      const table = await this.tableModel.findOne({
+        _id: dto.tableId,
+        restaurantId,
+        isActive: true,
+      });
+      if (!table) {
+        throw new BadRequestException('Table introuvable ou inactive pour ce restaurant');
+      }
+      return {
+        tableId: table._id,
+        positionId: null,
+        tableLabel: table.label || dto.tableLabel,
+        seatLabel: null,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Création d'une commande sur place depuis yChat (« Commander ») par TOUT
+   * utilisateur authentifié (client compris). Validée SANS paiement :
+   * `paymentRequired: false`, statut directement CONFIRMED, table et position
+   * (siège) portées par la commande. Zéro frais (calculateOnSite). Après
+   * commit, le personnel du restaurant est notifié (liste des articles,
+   * quantités, prix, TOTAL), le client reçoit sa confirmation détaillée
+   * (« servi d'ici peu ») et un audit est journalisé.
+   */
+  async createOnSiteTableOrder(actor: any, dto: CreateOnSiteOrderDto) {
+    let restaurantId = String((dto.restaurantId as any)?._id ?? dto.restaurantId);
+    // Même règle de scoping que createOnSite : manager/employé sont forcés à
+    // leur propre restaurant ; admin/client/livreur indiquent le restaurant.
+    if ([UserRole.MANAGER, UserRole.EMPLOYEE].includes(actor.role)) {
+      if (!actor.restaurantId) throw new ForbiddenException('No restaurant assigned');
+      if (restaurantId && restaurantId !== String(actor.restaurantId)) {
+        throw new ForbiddenException('Vous ne pouvez créer des commandes que pour votre restaurant');
+      }
+      restaurantId = String(actor.restaurantId);
+    }
+    if (!restaurantId) throw new BadRequestException('restaurantId is required');
+    await assertRestaurantOrderable(this.restaurantModel, restaurantId);
+    await this.platformSettings.assertOrderingOpen();
+
+    const seat = await this.resolveTableSeat(restaurantId, dto);
+
+    const session = await this.orderModel.db.startSession();
+    try {
+      session.startTransaction();
+      const result = await this.calculateOnSite({ ...dto, restaurantId }, session);
+      await this.assertOrderAmountWithinLimits(result.pricingSnapshot);
+      await this.reserveStockWithinSession(result.items, session);
+      const [order] = await this.orderModel.create(
+        [
+          {
+            orderNumber: `ORD-${Date.now()}-${randomUUID().slice(0, 5).toUpperCase()}`,
+            userId: actor.sub,
+            restaurantId,
+            items: result.items,
+            pricingSnapshot: result.pricingSnapshot,
+            orderType: 'on_site',
+            tableId: seat?.tableId || null,
+            positionId: seat?.positionId || null,
+            tableLabel: seat?.tableLabel || dto.tableLabel,
+            seatLabel: seat?.seatLabel || null,
+            paymentStatus: PaymentStatus.PENDING,
+            paymentRequired: false,
+            orderStatus: OrderStatus.CONFIRMED,
+            notes: dto.notes,
+          },
+        ],
+        { session },
+      );
+      await session.commitTransaction();
+
+      // Les notifications (personnel + client) et l'audit ne doivent jamais
+      // faire échouer la commande.
+      await this.notifyRestaurantStaffNewOnSiteOrder(order, seat).catch((error: any) => {
+        this.logger.warn(`Unable to notify restaurant staff for order ${order._id}: ${error?.message || error}`);
+      });
+      await this.notifyClientOnSiteOrderConfirmed(order, seat).catch((error: any) => {
+        this.logger.warn(`Unable to notify client for order ${order._id}: ${error?.message || error}`);
+      });
+      this.auditLogs.record({
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'order.create_on_site_table',
+        resourceType: 'order',
+        resourceId: String(order._id),
+        resourceLabel: order.orderNumber,
+        metadata: {
+          paymentAmount: (order as any).pricingSnapshot?.paymentAmount,
+          restaurantId: String((order as any).restaurantId),
+          itemCount: (order as any).items?.length,
+          tableId: seat?.tableId ? String(seat.tableId) : undefined,
+          positionId: seat?.positionId ? String(seat.positionId) : undefined,
+        },
+        method: 'POST',
+        path: '/orders/on-site/table',
+        statusCode: 201,
+      });
+      return order;
+    } catch (error) {
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  /**
+   * Notification du personnel du restaurant (manager + employés, plus le
+   * `managerId` du restaurant) à la création d'une commande sur place
+   * validée sans paiement. Même résolution de destinataires que
+   * `payments.service.notifyRestaurantStaffOrderConfirmed`. Ne lève jamais :
+   * l'échec est seulement loggé (warning).
+   */
+  private async notifyRestaurantStaffNewOnSiteOrder(order: any, seat: any) {
+    const [client, restaurant, staff] = await Promise.all([
+      this.userModel.findById(order.userId).select('firstName lastName email phone'),
+      this.restaurantModel.findById(order.restaurantId).select('name managerId'),
+      this.userModel.find({
+        restaurantId: order.restaurantId,
+        role: { $in: [UserRole.MANAGER, UserRole.EMPLOYEE] },
+        isActive: { $ne: false },
+      }).select('email phone'),
+    ]);
+
+    if (restaurant?.managerId) {
+      const manager = await this.userModel
+        .findOne({ _id: restaurant.managerId, isActive: { $ne: false } })
+        .select('email phone');
+      if (manager && !staff.some((member) => String(member._id) === String(manager._id))) {
+        staff.push(manager);
+      }
+    }
+
+    const clientName = `${client?.firstName || ''} ${client?.lastName || ''}`.trim()
+      || client?.email || client?.phone || '';
+    await this.notifications.sendRestaurantOrderConfirmed(
+      staff.map((user) => ({ email: user.email, phone: user.phone })),
+      {
+        orderId: String(order._id),
+        orderNumber: order.orderNumber,
+        restaurantName: restaurant?.name,
+        clientName,
+        clientPhone: client?.phone,
+        tableLabel: seat?.tableLabel,
+        seatLabel: seat?.seatLabel,
+        total: Number(order.pricingSnapshot?.grandTotal || 0),
+        items: (order.items || []).map((item: any) => ({
+          name: item.name,
+          quantity: Number(item.quantity || 0),
+          subtotal: Number(item.subtotal || 0),
+        })),
+        paid: false,
+      },
+    );
+  }
+
+  /**
+   * Confirmation CLIENT d'une commande sur place (mode QR yChat). Le client
+   * est l'acteur authentifié (`order.userId`) : on lui envoie le détail de
+   * sa commande (articles, quantités, prix, total, table, siège) et
+   * l'information qu'il sera servi d'ici peu, par email et WhatsApp selon
+   * les coordonnées disponibles. Ne lève jamais : l'échec est loggé.
+   */
+  private async notifyClientOnSiteOrderConfirmed(order: any, seat: any) {
+    const [client, restaurant] = await Promise.all([
+      this.userModel.findById(order.userId).select('email phone'),
+      this.restaurantModel.findById(order.restaurantId).select('name'),
+    ]);
+    if (!client?.email && !client?.phone) return;
+
+    this.notifications.sendOnSiteOrderConfirmed(client.email, client.phone, {
+      orderNumber: order.orderNumber,
+      restaurantName: restaurant?.name,
+      tableLabel: seat?.tableLabel || order.tableLabel,
+      seatLabel: seat?.seatLabel || order.seatLabel,
+      total: Number(order.pricingSnapshot?.grandTotal || 0),
+      items: (order.items || []).map((item: any) => ({
+        name: item.name,
+        quantity: Number(item.quantity || 0),
+        subtotal: Number(item.subtotal || 0),
+      })),
+    });
   }
 
   async previewFromCart(userId: string, dto: CheckoutFromCartDto) {
@@ -871,7 +1108,9 @@ export class OrdersService {
           : `Aucune transition manuelle n'est autorisée depuis le statut ${currentStatus}`,
       );
     }
-    if (order.paymentStatus !== PaymentStatus.PAID) {
+    // Les commandes sur place validées SANS paiement (paymentRequired: false)
+    // n'exigent pas de statut PAID pour poursuivre la préparation.
+    if (order.paymentStatus !== PaymentStatus.PAID && order.paymentRequired !== false) {
       throw new BadRequestException('La commande doit être payée avant de poursuivre sa préparation');
     }
 

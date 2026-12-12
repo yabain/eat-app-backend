@@ -24,7 +24,7 @@ describe('RestaurantsService — retrait automatique', () => {
       save: jest.fn().mockResolvedValue(undefined),
     };
     model = { findById: jest.fn().mockResolvedValue(restaurant) };
-    service = new RestaurantsService(model as any, {} as any);
+    service = new RestaurantsService(model as any, {} as any, {} as any);
   });
 
   it('active le retrait avec un numéro Orange et le réseau correspondant', async () => {
