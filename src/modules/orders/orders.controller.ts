@@ -80,8 +80,9 @@ export class OrdersController {
     summary: 'Créer une commande sur place (yChat « Commander ») pour une table/siège',
     description:
       'Tout utilisateur authentifié (client compris). Aucun frais : 100 % du montant est reversé au restaurant. ' +
-      'Validée SANS paiement (paymentRequired: false, statut CONFIRMED) ; la table et le siège (position) sont portés ' +
-      'par la commande. À la création, le manager et les employés du restaurant sont notifiés avec le détail ' +
+      'Validée SANS paiement (paymentRequired: false) et créée directement au statut READY (prête à servir, sans ' +
+      'étapes intermédiaires) ; la table et le siège (position) sont portés par la commande. À la création, le ' +
+      'manager et les employés du restaurant sont notifiés avec le détail ' +
       '(articles, quantités, prix, TOTAL) et le client reçoit une confirmation détaillée (email/WhatsApp) lui ' +
       "indiquant qu'il sera servi d'ici peu.",
   })

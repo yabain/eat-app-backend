@@ -343,6 +343,7 @@ describe('OrdersService — commandes on-site', () => {
       // Mutation des objets partagés : le service garde la même référence.
       notifications.sendRestaurantOrderConfirmed = jest.fn().mockResolvedValue(undefined);
       notifications.sendOnSiteOrderConfirmed = jest.fn();
+      notifications.sendStatusChanged = jest.fn().mockResolvedValue(undefined);
       userModel.findById = jest.fn().mockReturnValue({
         select: jest.fn().mockResolvedValue({ firstName: 'Client', lastName: 'Test', phone: '+237600000000' }),
       });
@@ -353,7 +354,7 @@ describe('OrdersService — commandes on-site', () => {
       });
     });
 
-    it('client autorisé : commande CONFIRMED, paymentRequired false, tableId/positionId stockés, userId = client', async () => {
+    it('client autorisé : commande READY (sans étapes intermédiaires), paymentRequired false, tableId/positionId stockés, userId = client', async () => {
       tableModel.findOne.mockResolvedValue(tableDoc());
       positionModel.findOne.mockResolvedValue(positionDoc());
 
@@ -363,9 +364,11 @@ describe('OrdersService — commandes on-site', () => {
       }));
 
       expect(order.orderType).toBe('on_site');
-      expect(order.orderStatus).toBe(OrderStatus.CONFIRMED);
+      expect(order.orderStatus).toBe(OrderStatus.READY);
       expect(order.paymentStatus).toBe(PaymentStatus.PENDING);
       expect(order.paymentRequired).toBe(false);
+      // Aucune notification de changement d'état : la commande naît READY.
+      expect(notifications.sendStatusChanged).not.toHaveBeenCalled();
       expect(String(order.userId)).toBe(clientActor.sub);
       expect(String(order.restaurantId)).toBe(String(RESTAURANT_ID));
       expect(String(order.tableId)).toBe(String(TABLE_ID));
@@ -552,7 +555,7 @@ describe('OrdersService — commandes on-site', () => {
       expect(order.tableId).toBeNull();
       expect(order.positionId).toBeNull();
       expect(order.tableLabel).toBe('Table 3');
-      expect(order.orderStatus).toBe(OrderStatus.CONFIRMED);
+      expect(order.orderStatus).toBe(OrderStatus.READY);
     });
 
     it('manager cross-restaurant → 403 (même règle de scoping que createOnSite)', async () => {
@@ -619,6 +622,23 @@ describe('OrdersService — commandes on-site', () => {
       expect(created.tableLabel).toBe('Table 3');
       expect(created.tableId).toBeNull();
       expect(created.positionId).toBeNull();
+    });
+  });
+
+  describe('readyForDelivery — file livraison', () => {
+    it('exclut les commandes on_site (créées READY, jamais à livrer)', async () => {
+      const find = jest.fn().mockReturnValue({
+        populate: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockResolvedValue([]),
+      });
+      orderModel.find = find;
+      orderModel.countDocuments = jest.fn().mockResolvedValue(0);
+
+      await service.readyForDelivery(1, 10);
+
+      expect(find.mock.calls[0][0].orderType).toEqual({ $ne: 'on_site' });
     });
   });
 

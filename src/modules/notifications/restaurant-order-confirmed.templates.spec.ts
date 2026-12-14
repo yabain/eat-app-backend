@@ -28,8 +28,9 @@ describe('restaurantOrderConfirmed templates — libellés payé / sur place', (
       expect(text).toContain(`Total: *${Number(2500).toLocaleString('fr-FR')} XAF*`);
       expect(text).toContain('Table: _Table 3_');
       expect(text).toContain('Siège: _Siège 1_');
-      // La ligne « confirmer la préparation » est conservée dans les deux cas.
-      expect(text).toContain('Merci de confirmer rapidement la commande et de démarrer la préparation.');
+      // Commande créée READY : le staff est invité à servir directement.
+      expect(text).toContain('Commande prête : merci de la servir sans délai.');
+      expect(text).not.toContain('démarrer la préparation');
     });
 
     it('paid absent (défaut) : garde le libellé payé historique', () => {
@@ -61,6 +62,8 @@ describe('restaurantOrderConfirmed templates — libellés payé / sur place', (
       expect(mail.subject).toBe('Nouvelle commande sur place - ORD-1');
       expect(mail.html).toContain('Nouvelle commande sur place');
       expect(mail.html).toContain('validée sans paiement');
+      expect(mail.html).toContain('Elle est déjà prête');
+      expect(mail.html).toContain('Commande prête : merci de la servir sans délai.');
       expect(mail.html).toContain('Table 3');
       expect(mail.html).toContain('Siège 1');
       expect(mail.html).toContain('2500 XAF');

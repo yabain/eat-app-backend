@@ -30,7 +30,7 @@ export function onSiteOrderConfirmedTemplate(input: {
       preview: `Votre commande ${input.orderNumber} est bien enregistrée.`,
       eyebrow: 'Commande sur place',
       title: 'Commande confirmée',
-      intro: `Votre commande${input.restaurantName ? ` chez ${input.restaurantName}` : ''} a bien été enregistrée. Vous serez servi d’ici peu.`,
+      intro: `Votre commande${input.restaurantName ? ` chez ${input.restaurantName}` : ''} a bien été enregistrée et est déjà prête. Vous serez servi d’ici peu.`,
       body: items ? `Articles:\n${items}` : undefined,
       details: [
         { label: 'Numéro de commande', value: input.orderNumber },

@@ -32,7 +32,7 @@ export function restaurantOrderConfirmedTemplate(input: {
       title: paid ? 'Nouvelle commande payée' : 'Nouvelle commande sur place',
       intro: paid
         ? 'Un paiement client vient d’être confirmé. La commande peut maintenant être traitée par le restaurant.'
-        : 'Une commande sur place vient d’être validée sans paiement. La commande peut maintenant être traitée par le restaurant.',
+        : 'Une commande sur place vient d’être validée sans paiement. Elle est déjà prête : le service peut commencer immédiatement.',
       body: items ? `Articles:\n${items}` : undefined,
       details: [
         { label: 'Numéro de commande', value: input.orderNumber },
@@ -45,7 +45,9 @@ export function restaurantOrderConfirmedTemplate(input: {
         { label: 'Total', value: input.total !== undefined ? `${input.total} XAF` : undefined },
       ],
       cta: input.orderUrl ? { label: 'Voir la commande', url: input.orderUrl } : undefined,
-      note: 'Merci de confirmer rapidement la commande et de démarrer la préparation.',
+      note: paid
+        ? 'Merci de confirmer rapidement la commande et de démarrer la préparation.'
+        : 'Commande prête : merci de la servir sans délai.',
     }),
   };
 }

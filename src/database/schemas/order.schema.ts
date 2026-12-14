@@ -49,7 +49,10 @@ export class Order {
    * delivery sans adresse complète). Les commandes `on_site` n'en ont pas.
    */
   @Prop({ type: Object, default: null }) deliveryAddress?: DeliveryAddress | null;
-  /** 'delivery' (défaut) ou 'on_site' (commande au comptoir créée par le personnel). */
+  /**
+   * 'delivery' (défaut) ou 'on_site' (commande sur place : comptoir créée par
+   * le personnel, ou yChat créée directement READY sans paiement).
+   */
   @Prop({ enum: ['delivery', 'on_site'], default: 'delivery' }) orderType: string;
   @Prop({ type: Object, required: true }) pricingSnapshot: PricingSnapshot;
   @Prop({ type: Number, default: 0 }) deliveryEstimateMinutes?: number;

@@ -96,7 +96,9 @@ export function restaurantOrderConfirmedWhatsappTemplate(input: {
     input.total !== undefined ? `Total: *${money(input.total)}*` : undefined,
     items ? `\nArticles:\n${items}` : undefined,
     '\n',
-    '`Merci de confirmer rapidement la commande et de démarrer la préparation.`',
+    paid
+      ? '`Merci de confirmer rapidement la commande et de démarrer la préparation.`'
+      : '`Commande prête : merci de la servir sans délai.`',
     link('Voir la commande:', input.orderUrl),
   ]);
 }
@@ -123,7 +125,7 @@ export function onSiteOrderConfirmedWhatsappTemplate(input: {
     input.total !== undefined ? `Total: *${money(input.total)}*` : undefined,
     items ? `\nArticles:\n${items}` : undefined,
     '\n',
-    "`Vous serez servi d'ici peu. Bon appétit !`",
+    "`Votre commande est prête. Vous serez servi d'ici peu. Bon appétit !`",
     link('Suivre ma commande:', input.orderUrl),
   ]);
 }

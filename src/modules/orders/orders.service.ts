@@ -687,8 +687,9 @@ export class OrdersService {
   /**
    * Création d'une commande sur place depuis yChat (« Commander ») par TOUT
    * utilisateur authentifié (client compris). Validée SANS paiement :
-   * `paymentRequired: false`, statut directement CONFIRMED, table et position
-   * (siège) portées par la commande. Zéro frais (calculateOnSite). Après
+   * `paymentRequired: false`, statut directement READY (prête à servir, sans
+   * étapes intermédiaires ni notifications de changement d'état), table et
+   * position (siège) portées par la commande. Zéro frais (calculateOnSite). Après
    * commit, le personnel du restaurant est notifié (liste des articles,
    * quantités, prix, TOTAL), le client reçoit sa confirmation détaillée
    * (« servi d'ici peu ») et un audit est journalisé.
@@ -731,7 +732,10 @@ export class OrdersService {
             seatLabel: seat?.seatLabel || null,
             paymentStatus: PaymentStatus.PENDING,
             paymentRequired: false,
-            orderStatus: OrderStatus.CONFIRMED,
+            // Commande sur place servie immédiatement : créée PRÊTE, sans
+            // passage par confirmed/preparing (donc aucune notification de
+            // changement d'état supplémentaire).
+            orderStatus: OrderStatus.READY,
             notes: dto.notes,
           },
         ],
@@ -1036,6 +1040,10 @@ export class OrdersService {
         to: filters?.to,
       }),
       orderStatus: orderStatusFilter,
+      // Les commandes sur place (yChat, créées READY) ne sont pas des
+      // livraisons : elles ne doivent jamais apparaître dans la file
+      // « prêtes pour livraison » des livreurs/ops.
+      orderType: { $ne: 'on_site' },
     };
     if (filters?.unassigned) {
       const existingOr = Array.isArray(filter.$or) ? filter.$or : null;
